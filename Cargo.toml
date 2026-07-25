@@ -1,0 +1,14 @@
+[package]
+name = "iouring-mcp-redis"
+version = "0.1.0"
+edition = "2021"
+description = "An MCP server using monoio (io_uring) for high-performance Redis state storage for AI agents"
+
+[dependencies]
+monoio = "0.2"
+tokio = { version = "1.35", features = ["full"] }
+redis = { version = "0.24", features = ["tokio-comp"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+anyhow = "1.0"
+hdrhistogram = "7.5"

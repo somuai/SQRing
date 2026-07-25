@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Result};
-use monoio::io::{AsyncReadRentExt, AsyncWriteRentExt};
+use monoio::io::{AsyncReadRent, AsyncWriteRentExt};
 use monoio::net::TcpStream;
 
 pub struct RespClient {
@@ -22,7 +22,7 @@ impl RespClient {
         let (res, _buf) = self.stream.write_all(buf).await;
         res?;
 
-        let mut read_buf = vec![0u8; 4096];
+        let read_buf = vec![0u8; 4096];
         let (res, read_buf) = self.stream.read(read_buf).await;
         let n = res?;
 

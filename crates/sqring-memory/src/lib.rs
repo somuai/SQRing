@@ -17,9 +17,10 @@ use time::OffsetDateTime;
 
 pub type RecordId = u64;
 
-/// Hard limits for the in-memory reference implementation.
+/// Retention and resource limits for the in-memory reference implementation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryStoreConfig {
+    /// Maximum retained episodic records for each individual agent.
     pub max_records: usize,
     pub max_cache_entries: usize,
     pub max_vector_dimensions: usize,
@@ -46,7 +47,7 @@ impl RecordInput {
     }
 }
 
-/// One append-only episodic record.
+/// One bounded-retention episodic record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemoryRecord {
     pub id: RecordId,
@@ -112,6 +113,8 @@ pub enum MemoryError {
         resource: &'static str,
         limit: usize,
     },
+    #[error("the record ID space is exhausted")]
+    RecordIdExhausted,
     #[error("embedding vector contains NaN or infinity")]
     NonFiniteVector,
     #[error("embedding dimension mismatch: expected {expected}, got {actual}")]
@@ -170,15 +173,20 @@ impl MemoryStore {
         validate_non_empty(&input.content, "content must be non-empty")?;
         let metadata = metadata_object(&input.metadata)?;
 
-        if self.records.len() >= self.config.max_records || self.next_record_id == RecordId::MAX {
-            return Err(MemoryError::CapacityExceeded {
-                resource: "records",
-                limit: self.config.max_records,
-            });
+        if self.next_record_id == RecordId::MAX {
+            return Err(MemoryError::RecordIdExhausted);
         }
 
         if let Some(vector) = &input.vector {
             self.validate_vector_for_agent(&input.agent_id, vector)?;
+        }
+
+        if self
+            .agent_records
+            .get(&input.agent_id)
+            .is_some_and(|records| records.len() >= self.config.max_records)
+        {
+            self.evict_oldest_record(&input.agent_id);
         }
 
         let id = self.next_record_id;
@@ -206,6 +214,29 @@ impl MemoryStore {
         self.next_record_id += 1;
 
         Ok(record)
+    }
+
+    /// Deletes a record only when it belongs to the requested agent.
+    pub fn record_delete(
+        &mut self,
+        agent_id: &str,
+        record_id: RecordId,
+    ) -> Result<bool, MemoryError> {
+        validate_non_empty(agent_id, "agent_id must be non-empty")?;
+        if record_id == 0 {
+            return Err(MemoryError::InvalidInput("record_id must be positive"));
+        }
+
+        let belongs_to_agent = self
+            .records
+            .get(&record_id)
+            .is_some_and(|record| record.agent_id == agent_id);
+        if !belongs_to_agent {
+            return Ok(false);
+        }
+
+        self.remove_record(record_id);
+        Ok(true)
     }
 
     /// Retrieves semantic matches when `query_vector` is supplied, otherwise
@@ -371,6 +402,51 @@ impl MemoryStore {
     fn purge_expired(&mut self, now: OffsetDateTime) {
         self.cache.retain(|_, entry| entry.expires_at > now);
     }
+
+    fn evict_oldest_record(&mut self, agent_id: &str) {
+        let oldest_record_id = self
+            .agent_records
+            .get(agent_id)
+            .and_then(|records| records.first().copied());
+        if let Some(record_id) = oldest_record_id {
+            self.remove_record(record_id);
+        }
+    }
+
+    fn remove_record(&mut self, record_id: RecordId) -> Option<MemoryRecord> {
+        let record = self.records.remove(&record_id)?;
+        let agent_id = record.agent_id.clone();
+        let remove_agent_entry = if let Some(record_ids) = self.agent_records.get_mut(&agent_id) {
+            if let Some(position) = record_ids.iter().position(|id| *id == record_id) {
+                record_ids.remove(position);
+            }
+            record_ids.is_empty()
+        } else {
+            false
+        };
+        if remove_agent_entry {
+            self.agent_records.remove(&agent_id);
+        }
+        self.embeddings.remove(&record_id);
+        self.refresh_agent_dimension(&agent_id);
+        Some(record)
+    }
+
+    fn refresh_agent_dimension(&mut self, agent_id: &str) {
+        let dimension = self.agent_records.get(agent_id).and_then(|record_ids| {
+            record_ids
+                .iter()
+                .find_map(|record_id| self.embeddings.get(record_id).map(Vec::len))
+        });
+        match dimension {
+            Some(dimension) => {
+                self.agent_dimensions.insert(agent_id.to_owned(), dimension);
+            }
+            None => {
+                self.agent_dimensions.remove(agent_id);
+            }
+        }
+    }
 }
 
 fn validate_config(config: &MemoryStoreConfig) -> Result<(), MemoryError> {
@@ -494,6 +570,11 @@ fn expiry_at(now: OffsetDateTime, ttl: Duration) -> Result<OffsetDateTime, Memor
 }
 
 fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
+    assert_eq!(
+        left.len(),
+        right.len(),
+        "cosine similarity requires equal vector lengths"
+    );
     let (dot, left_norm, right_norm) = left.iter().zip(right).fold(
         (0.0_f64, 0.0_f64, 0.0_f64),
         |(dot, left_norm, right_norm), (left, right)| {
@@ -625,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn record_validation_and_capacity_fail_without_mutation() {
+    fn record_validation_fails_without_mutation() {
         let invalid_config = MemoryStoreConfig {
             max_records: 0,
             ..config()
@@ -666,22 +747,126 @@ mod tests {
             Err(MemoryError::CapacityExceeded { .. })
         ));
         assert_eq!(store.record_count(), 0);
+    }
 
-        let one_record = MemoryStoreConfig {
-            max_records: 1,
+    #[test]
+    fn per_agent_retention_rolls_old_records_off_without_failing_writes() {
+        let mut store = MemoryStore::new(MemoryStoreConfig {
+            max_records: 2,
             ..config()
-        };
-        let mut capped_store = MemoryStore::new(one_record).unwrap();
-        capped_store
-            .record_at(input("agent", "one", None), instant(1))
+        })
+        .unwrap();
+        let mut writes = Vec::new();
+
+        for index in 0..8 {
+            let content = format!("record-{index}");
+            let record = store
+                .record_at(
+                    input("agent", &content, Some(vec![index as f32, 1.0])),
+                    instant(index),
+                )
+                .unwrap();
+            writes.push(record);
+            assert!(store.record_count() <= 2);
+            assert!(store.indexed_record_count() <= 2);
+        }
+
+        let retained = store.retrieve("agent", None, 2).unwrap();
+        assert_eq!(retained.len(), 2);
+        assert_eq!(retained[0].record.id, writes[7].id);
+        assert_eq!(retained[1].record.id, writes[6].id);
+        assert_eq!(retained[0].record.content, "record-7");
+        assert_eq!(retained[1].record.content, "record-6");
+        assert_eq!(store.record_count(), 2);
+        assert_eq!(store.indexed_record_count(), 2);
+    }
+
+    #[test]
+    fn per_agent_retention_never_evicts_or_blocks_another_tenant() {
+        let mut store = MemoryStore::new(MemoryStoreConfig {
+            max_records: 2,
+            ..config()
+        })
+        .unwrap();
+        store
+            .record_at(input("agent-b", "b-first", None), instant(1))
             .unwrap();
-        assert!(matches!(
-            capped_store.record_at(input("agent", "two", None), instant(2)),
-            Err(MemoryError::CapacityExceeded {
-                resource: "records",
-                ..
-            })
-        ));
+
+        for index in 0..5 {
+            let content = format!("a-{index}");
+            store
+                .record_at(input("agent-a", &content, None), instant(index + 2))
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .retrieve("agent-b", None, 2)
+                .unwrap()
+                .into_iter()
+                .map(|record| record.record.content)
+                .collect::<Vec<_>>(),
+            vec!["b-first"]
+        );
+
+        store
+            .record_at(input("agent-b", "b-second", None), instant(8))
+            .unwrap();
+        store
+            .record_at(input("agent-b", "b-third", None), instant(9))
+            .unwrap();
+
+        assert_eq!(
+            store
+                .retrieve("agent-a", None, 2)
+                .unwrap()
+                .into_iter()
+                .map(|record| record.record.content)
+                .collect::<Vec<_>>(),
+            vec!["a-4", "a-3"]
+        );
+        assert_eq!(
+            store
+                .retrieve("agent-b", None, 2)
+                .unwrap()
+                .into_iter()
+                .map(|record| record.record.content)
+                .collect::<Vec<_>>(),
+            vec!["b-third", "b-second"]
+        );
+        assert_eq!(store.record_count(), 4);
+    }
+
+    #[test]
+    fn record_delete_is_tenant_scoped_and_cleans_up_embeddings() {
+        let mut store = MemoryStore::new(config()).unwrap();
+        let record = store
+            .record_at(input("agent-a", "vector", Some(vec![1.0, 0.0])), instant(1))
+            .unwrap();
+        assert!(!store.record_delete("agent-b", record.id).unwrap());
+        assert_eq!(store.record_count(), 1);
+        assert!(store.record_delete("agent-a", record.id).unwrap());
+        assert_eq!(store.record_count(), 0);
+        assert_eq!(store.indexed_record_count(), 0);
+        assert!(!store.record_delete("agent-a", record.id).unwrap());
+        assert_eq!(
+            store.record_delete("agent-a", 0),
+            Err(MemoryError::InvalidInput("record_id must be positive"))
+        );
+
+        store
+            .record_at(input("agent-a", "new model", Some(vec![1.0])), instant(2))
+            .unwrap();
+    }
+
+    #[test]
+    fn record_id_exhaustion_remains_a_terminal_error() {
+        let mut store = MemoryStore::new(config()).unwrap();
+        store.next_record_id = RecordId::MAX;
+        assert_eq!(
+            store.record_at(input("agent", "cannot allocate", None), instant(1)),
+            Err(MemoryError::RecordIdExhausted)
+        );
+        assert_eq!(store.record_count(), 0);
     }
 
     #[test]
@@ -861,6 +1046,12 @@ mod tests {
             store.cache_get(&key(json!({"now": true}))).unwrap(),
             CacheLookup::Hit { .. }
         ));
+    }
+
+    #[test]
+    #[should_panic(expected = "cosine similarity requires equal vector lengths")]
+    fn cosine_similarity_rejects_mismatched_lengths() {
+        cosine_similarity(&[1.0], &[1.0, 0.0]);
     }
 
     proptest! {

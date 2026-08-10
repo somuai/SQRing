@@ -3,15 +3,19 @@
 ## Decision
 
 Goal 1 uses a record-oriented native memory model. `sqring-memory` is a
-single-threaded, in-memory reference crate containing an append-only episodic
-log, a brute-force cosine-KNN index attached to its records, and a TTL-aware
+single-threaded, in-memory reference crate containing a bounded-retention
+episodic log, a brute-force cosine-KNN index attached to its records, and a TTL-aware
 tool-call-result cache. It performs no I/O, starts no threads, owns no
 Redis/Dragonfly state, and exposes no MCP transport. Goal 4 will shard this
 reference behavior; Goal 6 will make its native state durable.
 
-The store has explicit record, cache-entry, and vector-dimension capacity
-limits. It rejects a request before mutating state when it cannot retain it, so
-there is no unbounded sustained-growth path in this reference implementation.
+The store has explicit per-agent record-retention, cache-entry, and
+vector-dimension limits. A valid record write at an agent's retention cap
+evicts that agent's oldest record (and its embedding, if present) before
+inserting the new one; another agent's records are never considered. Validation
+happens before eviction, so an invalid request cannot discard retained memory.
+This avoids both unbounded sustained growth and permanent write failure for an
+active agent.
 
 ## Why record-oriented tools
 
@@ -38,6 +42,10 @@ but do not guard against this partial-write failure mode.
   boundary and the future Goal 4 shard-routing key.
 - Record IDs are monotonically increasing positive integers. `created_at` and
   cache `expires_at` are RFC 3339 UTC timestamps.
+- `max_records` is a **per-agent** retention cap. Once an agent reaches it, a
+  later valid `memory_record` rolls off that agent's oldest record and any
+  attached embedding. Explicit deletion uses the same cleanup path. Record-ID
+  exhaustion remains an independent, terminal allocation failure.
 - `metadata` is a JSON object and defaults to `{}`.
 - An optional vector must be non-empty, finite, and within the configured
   dimension limit. The first indexed record for an agent establishes that
@@ -63,7 +71,9 @@ invalid-params or application errors when these methods are exposed in Goal 3.
 ### `memory_record`
 
 Append an episodic record. With `vector`, append and index are atomic; without
-it, this is a log-only append.
+it, this is a log-only append. At the configured per-agent retention cap, a
+valid append first rolls off the calling agent's oldest record and associated
+embedding.
 
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -73,6 +83,20 @@ it, this is a log-only append.
 | `metadata` | object | no | application metadata, default `{}` |
 
 Returns `{ "id": integer, "created_at": string, "vector_indexed": boolean }`.
+
+### `memory_record_delete`
+
+Explicitly remove an episodic record that a caller knows is stale. This is
+needed in addition to bounded retention: rolling off the oldest record does not
+let a caller remove one specific record now.
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `agent_id` | string | yes | non-empty memory tenant key |
+| `record_id` | integer | yes | positive record ID |
+
+Returns `{ "deleted": boolean }`. A record owned by another agent, or an
+unknown ID, returns `false` and leaves all state unchanged.
 
 ### `memory_retrieve`
 
@@ -127,9 +151,17 @@ The crate returns typed errors, never silently substitutes values:
 | Error | Condition |
 | --- | --- |
 | `InvalidInput` | empty identifiers/content, non-object metadata or arguments, zero TTL/limit, or non-object result |
-| `CapacityExceeded` | record, cache-entry, or vector-dimension limit would be exceeded |
+| `CapacityExceeded` | vector-dimension or retrieval-limit bound would be exceeded; record retention rolls over instead |
+| `RecordIdExhausted` | no further monotonic record ID can be allocated; retention cannot resolve ID-space exhaustion |
 | `NonFiniteVector` | a vector contains `NaN` or infinity |
 | `EmbeddingDimensionMismatch` | a vector or query differs from the agent's established dimension |
+
+`CapacityExceeded { resource: "records", .. }` is no longer reachable and has
+been removed: a record-capacity condition always rolls over that same agent's
+oldest record. The generic `CapacityExceeded` error remains reachable for the
+vector-dimension and retrieval bounds. `RecordIdExhausted` remains distinct
+because no retention policy can create a new monotonic ID after that space is
+exhausted.
 
 ## Alternatives rejected
 
@@ -149,6 +181,6 @@ and runs:
 cargo llvm-cov --package sqring-memory --lib --summary-only --fail-under-lines 90
 ```
 
-On 2026-08-11, that command passed with 10 unit/property tests and **96.30%
-line coverage** (573 of 595 executable lines). The result is measured locally
+On 2026-08-11, that command passed with 15 unit/property tests and **96.95%
+line coverage** (732 of 755 executable lines). The result is measured locally
 on this workspace; it is not a performance claim.

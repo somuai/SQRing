@@ -1,0 +1,916 @@
+//! A single-threaded reference data model for SQRing's native agent memory.
+//!
+//! The crate intentionally owns no transport, I/O, persistence, or worker
+//! threads. It is the behavior-preserving reference that later sharding and
+//! persistence layers build on.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    marker::PhantomData,
+    rc::Rc,
+    time::Duration,
+};
+
+use serde_json::{Map, Value};
+use thiserror::Error;
+use time::OffsetDateTime;
+
+pub type RecordId = u64;
+
+/// Hard limits for the in-memory reference implementation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryStoreConfig {
+    pub max_records: usize,
+    pub max_cache_entries: usize,
+    pub max_vector_dimensions: usize,
+    pub max_retrieve_limit: usize,
+}
+
+/// Input to a record-oriented episodic write.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordInput {
+    pub agent_id: String,
+    pub content: String,
+    pub vector: Option<Vec<f32>>,
+    pub metadata: Value,
+}
+
+impl RecordInput {
+    pub fn new(agent_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            content: content.into(),
+            vector: None,
+            metadata: Value::Object(Map::new()),
+        }
+    }
+}
+
+/// One append-only episodic record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryRecord {
+    pub id: RecordId,
+    pub agent_id: String,
+    pub content: String,
+    pub metadata: Map<String, Value>,
+    pub created_at: OffsetDateTime,
+    pub vector_indexed: bool,
+}
+
+/// A retrieved record, optionally accompanied by a cosine-similarity score.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetrievedRecord {
+    pub record: MemoryRecord,
+    pub similarity: Option<f32>,
+}
+
+/// An MCP tool-call cache identity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCallCacheKey {
+    pub agent_id: String,
+    pub tool_name: String,
+    pub arguments: Value,
+}
+
+impl ToolCallCacheKey {
+    pub fn new(
+        agent_id: impl Into<String>,
+        tool_name: impl Into<String>,
+        arguments: Value,
+    ) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            tool_name: tool_name.into(),
+            arguments,
+        }
+    }
+}
+
+/// The result of storing a cache entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheWrite {
+    pub expires_at: OffsetDateTime,
+    pub replaced: bool,
+}
+
+/// The result of looking up a cache entry.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CacheLookup {
+    Hit {
+        result: Value,
+        expires_at: OffsetDateTime,
+    },
+    Miss,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum MemoryError {
+    #[error("invalid input: {0}")]
+    InvalidInput(&'static str),
+    #[error("capacity exceeded for {resource} (limit {limit})")]
+    CapacityExceeded {
+        resource: &'static str,
+        limit: usize,
+    },
+    #[error("embedding vector contains NaN or infinity")]
+    NonFiniteVector,
+    #[error("embedding dimension mismatch: expected {expected}, got {actual}")]
+    EmbeddingDimensionMismatch { expected: usize, actual: usize },
+}
+
+#[derive(Debug, Clone)]
+struct CacheEntry {
+    result: Value,
+    expires_at: OffsetDateTime,
+}
+
+/// A non-`Send`, non-`Sync` single-threaded native memory store.
+pub struct MemoryStore {
+    config: MemoryStoreConfig,
+    next_record_id: RecordId,
+    records: BTreeMap<RecordId, MemoryRecord>,
+    agent_records: HashMap<String, Vec<RecordId>>,
+    embeddings: HashMap<RecordId, Vec<f32>>,
+    agent_dimensions: HashMap<String, usize>,
+    cache: HashMap<String, CacheEntry>,
+    _single_threaded: PhantomData<Rc<()>>,
+}
+
+impl MemoryStore {
+    pub fn new(config: MemoryStoreConfig) -> Result<Self, MemoryError> {
+        validate_config(&config)?;
+
+        Ok(Self {
+            config,
+            next_record_id: 1,
+            records: BTreeMap::new(),
+            agent_records: HashMap::new(),
+            embeddings: HashMap::new(),
+            agent_dimensions: HashMap::new(),
+            cache: HashMap::new(),
+            _single_threaded: PhantomData,
+        })
+    }
+
+    pub fn config(&self) -> &MemoryStoreConfig {
+        &self.config
+    }
+
+    pub fn record(&mut self, input: RecordInput) -> Result<MemoryRecord, MemoryError> {
+        self.record_at(input, OffsetDateTime::now_utc())
+    }
+
+    /// Appends a record at a supplied instant. This is the deterministic test seam.
+    pub fn record_at(
+        &mut self,
+        input: RecordInput,
+        created_at: OffsetDateTime,
+    ) -> Result<MemoryRecord, MemoryError> {
+        validate_non_empty(&input.agent_id, "agent_id must be non-empty")?;
+        validate_non_empty(&input.content, "content must be non-empty")?;
+        let metadata = metadata_object(&input.metadata)?;
+
+        if self.records.len() >= self.config.max_records || self.next_record_id == RecordId::MAX {
+            return Err(MemoryError::CapacityExceeded {
+                resource: "records",
+                limit: self.config.max_records,
+            });
+        }
+
+        if let Some(vector) = &input.vector {
+            self.validate_vector_for_agent(&input.agent_id, vector)?;
+        }
+
+        let id = self.next_record_id;
+        let vector_indexed = input.vector.is_some();
+        let record = MemoryRecord {
+            id,
+            agent_id: input.agent_id.clone(),
+            content: input.content,
+            metadata,
+            created_at,
+            vector_indexed,
+        };
+
+        self.records.insert(id, record.clone());
+        self.agent_records
+            .entry(input.agent_id.clone())
+            .or_default()
+            .push(id);
+        if let Some(vector) = input.vector {
+            self.agent_dimensions
+                .entry(input.agent_id)
+                .or_insert(vector.len());
+            self.embeddings.insert(id, vector);
+        }
+        self.next_record_id += 1;
+
+        Ok(record)
+    }
+
+    /// Retrieves semantic matches when `query_vector` is supplied, otherwise
+    /// returns recent records in reverse chronological append order.
+    pub fn retrieve(
+        &self,
+        agent_id: &str,
+        query_vector: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<Vec<RetrievedRecord>, MemoryError> {
+        validate_non_empty(agent_id, "agent_id must be non-empty")?;
+        validate_limit(limit, self.config.max_retrieve_limit)?;
+
+        let Some(record_ids) = self.agent_records.get(agent_id) else {
+            if let Some(query_vector) = query_vector {
+                validate_vector(query_vector, self.config.max_vector_dimensions)?;
+            }
+            return Ok(Vec::new());
+        };
+
+        match query_vector {
+            None => Ok(record_ids
+                .iter()
+                .rev()
+                .take(limit)
+                .filter_map(|id| self.records.get(id).cloned())
+                .map(|record| RetrievedRecord {
+                    record,
+                    similarity: None,
+                })
+                .collect()),
+            Some(query_vector) => {
+                self.validate_vector_for_agent(agent_id, query_vector)?;
+                let mut matches: Vec<_> = record_ids
+                    .iter()
+                    .filter_map(|id| {
+                        let embedding = self.embeddings.get(id)?;
+                        let record = self.records.get(id)?.clone();
+                        Some(RetrievedRecord {
+                            record,
+                            similarity: Some(cosine_similarity(query_vector, embedding)),
+                        })
+                    })
+                    .collect();
+
+                matches.sort_by(|left, right| {
+                    right
+                        .similarity
+                        .expect("semantic matches always have a similarity")
+                        .total_cmp(
+                            &left
+                                .similarity
+                                .expect("semantic matches always have a similarity"),
+                        )
+                        .then_with(|| left.record.id.cmp(&right.record.id))
+                });
+                matches.truncate(limit);
+                Ok(matches)
+            }
+        }
+    }
+
+    pub fn cache_put(
+        &mut self,
+        key: ToolCallCacheKey,
+        result: Value,
+        ttl: Duration,
+    ) -> Result<CacheWrite, MemoryError> {
+        self.cache_put_at(key, result, ttl, OffsetDateTime::now_utc())
+    }
+
+    /// Stores a result at a supplied instant. This is the deterministic test seam.
+    pub fn cache_put_at(
+        &mut self,
+        key: ToolCallCacheKey,
+        result: Value,
+        ttl: Duration,
+        now: OffsetDateTime,
+    ) -> Result<CacheWrite, MemoryError> {
+        let key = canonical_cache_key(&key)?;
+        if !result.is_object() {
+            return Err(MemoryError::InvalidInput("result must be a JSON object"));
+        }
+        let expires_at = expiry_at(now, ttl)?;
+        self.purge_expired(now);
+
+        let replaced = self.cache.contains_key(&key);
+        if !replaced && self.cache.len() >= self.config.max_cache_entries {
+            let eviction_key = self
+                .cache
+                .iter()
+                .min_by(|(left_key, left), (right_key, right)| {
+                    left.expires_at
+                        .cmp(&right.expires_at)
+                        .then_with(|| left_key.cmp(right_key))
+                })
+                .map(|(key, _)| key.clone())
+                .expect("a full cache has an entry");
+            self.cache.remove(&eviction_key);
+        }
+
+        self.cache.insert(key, CacheEntry { result, expires_at });
+        Ok(CacheWrite {
+            expires_at,
+            replaced,
+        })
+    }
+
+    pub fn cache_get(&mut self, key: &ToolCallCacheKey) -> Result<CacheLookup, MemoryError> {
+        self.cache_get_at(key, OffsetDateTime::now_utc())
+    }
+
+    /// Looks up a result at a supplied instant. Expired entries are removed.
+    pub fn cache_get_at(
+        &mut self,
+        key: &ToolCallCacheKey,
+        now: OffsetDateTime,
+    ) -> Result<CacheLookup, MemoryError> {
+        let key = canonical_cache_key(key)?;
+        match self.cache.get(&key).cloned() {
+            Some(entry) if entry.expires_at > now => Ok(CacheLookup::Hit {
+                result: entry.result,
+                expires_at: entry.expires_at,
+            }),
+            Some(_) => {
+                self.cache.remove(&key);
+                Ok(CacheLookup::Miss)
+            }
+            None => Ok(CacheLookup::Miss),
+        }
+    }
+
+    pub fn cache_delete(&mut self, key: &ToolCallCacheKey) -> Result<bool, MemoryError> {
+        let key = canonical_cache_key(key)?;
+        Ok(self.cache.remove(&key).is_some())
+    }
+
+    pub fn record_count(&self) -> usize {
+        self.records.len()
+    }
+
+    pub fn indexed_record_count(&self) -> usize {
+        self.embeddings.len()
+    }
+
+    pub fn cache_len(&self) -> usize {
+        self.cache.len()
+    }
+
+    fn validate_vector_for_agent(&self, agent_id: &str, vector: &[f32]) -> Result<(), MemoryError> {
+        validate_vector(vector, self.config.max_vector_dimensions)?;
+        if let Some(expected) = self.agent_dimensions.get(agent_id) {
+            if *expected != vector.len() {
+                return Err(MemoryError::EmbeddingDimensionMismatch {
+                    expected: *expected,
+                    actual: vector.len(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn purge_expired(&mut self, now: OffsetDateTime) {
+        self.cache.retain(|_, entry| entry.expires_at > now);
+    }
+}
+
+fn validate_config(config: &MemoryStoreConfig) -> Result<(), MemoryError> {
+    if config.max_records == 0 {
+        return Err(MemoryError::InvalidInput("max_records must be positive"));
+    }
+    if config.max_cache_entries == 0 {
+        return Err(MemoryError::InvalidInput(
+            "max_cache_entries must be positive",
+        ));
+    }
+    if config.max_vector_dimensions == 0 {
+        return Err(MemoryError::InvalidInput(
+            "max_vector_dimensions must be positive",
+        ));
+    }
+    if config.max_retrieve_limit == 0 {
+        return Err(MemoryError::InvalidInput(
+            "max_retrieve_limit must be positive",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_non_empty(value: &str, message: &'static str) -> Result<(), MemoryError> {
+    if value.is_empty() {
+        return Err(MemoryError::InvalidInput(message));
+    }
+    Ok(())
+}
+
+fn metadata_object(metadata: &Value) -> Result<Map<String, Value>, MemoryError> {
+    metadata
+        .as_object()
+        .cloned()
+        .ok_or(MemoryError::InvalidInput("metadata must be a JSON object"))
+}
+
+fn validate_vector(vector: &[f32], max_dimensions: usize) -> Result<(), MemoryError> {
+    if vector.is_empty() {
+        return Err(MemoryError::InvalidInput("vector must be non-empty"));
+    }
+    if vector.len() > max_dimensions {
+        return Err(MemoryError::CapacityExceeded {
+            resource: "vector dimensions",
+            limit: max_dimensions,
+        });
+    }
+    if vector.iter().any(|component| !component.is_finite()) {
+        return Err(MemoryError::NonFiniteVector);
+    }
+    Ok(())
+}
+
+fn validate_limit(limit: usize, max_limit: usize) -> Result<(), MemoryError> {
+    if limit == 0 {
+        return Err(MemoryError::InvalidInput("limit must be positive"));
+    }
+    if limit > max_limit {
+        return Err(MemoryError::CapacityExceeded {
+            resource: "retrieve limit",
+            limit: max_limit,
+        });
+    }
+    Ok(())
+}
+
+fn canonical_cache_key(key: &ToolCallCacheKey) -> Result<String, MemoryError> {
+    validate_non_empty(&key.agent_id, "agent_id must be non-empty")?;
+    validate_non_empty(&key.tool_name, "tool_name must be non-empty")?;
+    if !key.arguments.is_object() {
+        return Err(MemoryError::InvalidInput("arguments must be a JSON object"));
+    }
+
+    Ok(canonical_json(&Value::Array(vec![
+        Value::String(key.agent_id.clone()),
+        Value::String(key.tool_name.clone()),
+        key.arguments.clone(),
+    ])))
+}
+
+fn canonical_json(value: &Value) -> String {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            serde_json::to_string(value).expect("serde_json::Value always serializes")
+        }
+        Value::Array(values) => {
+            let values = values
+                .iter()
+                .map(canonical_json)
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("[{values}]")
+        }
+        Value::Object(map) => {
+            let mut entries = map.iter().collect::<Vec<_>>();
+            entries.sort_unstable_by_key(|(key, _)| *key);
+            let entries = entries
+                .into_iter()
+                .map(|(key, value)| {
+                    let key = serde_json::to_string(key)
+                        .expect("JSON object keys always serialize as strings");
+                    format!("{key}:{}", canonical_json(value))
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{{{entries}}}")
+        }
+    }
+}
+
+fn expiry_at(now: OffsetDateTime, ttl: Duration) -> Result<OffsetDateTime, MemoryError> {
+    if ttl.is_zero() {
+        return Err(MemoryError::InvalidInput("ttl must be positive"));
+    }
+    let ttl = time::Duration::try_from(ttl)
+        .map_err(|_| MemoryError::InvalidInput("ttl is outside the supported range"))?;
+    now.checked_add(ttl).ok_or(MemoryError::InvalidInput(
+        "ttl is outside the supported range",
+    ))
+}
+
+fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
+    let (dot, left_norm, right_norm) = left.iter().zip(right).fold(
+        (0.0_f64, 0.0_f64, 0.0_f64),
+        |(dot, left_norm, right_norm), (left, right)| {
+            let left = f64::from(*left);
+            let right = f64::from(*right);
+            (
+                dot + left * right,
+                left_norm + left * left,
+                right_norm + right * right,
+            )
+        },
+    );
+    let denominator = left_norm.sqrt() * right_norm.sqrt();
+    if denominator == 0.0 {
+        0.0
+    } else {
+        (dot / denominator) as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    static_assertions::assert_not_impl_any!(MemoryStore: Send, Sync);
+
+    fn config() -> MemoryStoreConfig {
+        MemoryStoreConfig {
+            max_records: 16,
+            max_cache_entries: 3,
+            max_vector_dimensions: 4,
+            max_retrieve_limit: 8,
+        }
+    }
+
+    fn instant(seconds: i64) -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(seconds).unwrap()
+    }
+
+    fn input(agent_id: &str, content: &str, vector: Option<Vec<f32>>) -> RecordInput {
+        RecordInput {
+            agent_id: agent_id.to_owned(),
+            content: content.to_owned(),
+            vector,
+            metadata: json!({"source": "test"}),
+        }
+    }
+
+    fn key(arguments: Value) -> ToolCallCacheKey {
+        ToolCallCacheKey::new("agent-a", "weather", arguments)
+    }
+
+    #[test]
+    fn record_and_recent_retrieval_are_agent_scoped_and_chronological() {
+        let mut store = MemoryStore::new(config()).unwrap();
+        let first = store
+            .record_at(input("agent-a", "first", Some(vec![1.0, 0.0])), instant(1))
+            .unwrap();
+        store
+            .record_at(input("agent-b", "other", None), instant(2))
+            .unwrap();
+        let latest = store
+            .record_at(input("agent-a", "latest", None), instant(3))
+            .unwrap();
+
+        let records = store.retrieve("agent-a", None, 8).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].record.id, latest.id);
+        assert_eq!(records[1].record.id, first.id);
+        assert_eq!(records[0].similarity, None);
+        assert!(!records[0].record.vector_indexed);
+        assert!(records[1].record.vector_indexed);
+        assert_eq!(store.indexed_record_count(), 1);
+    }
+
+    #[test]
+    fn vector_recording_is_atomic_and_agent_dimensions_are_independent() {
+        let mut store = MemoryStore::new(config()).unwrap();
+        store
+            .record_at(input("agent-a", "one", Some(vec![1.0, 0.0])), instant(1))
+            .unwrap();
+        let error = store.record_at(input("agent-a", "bad", Some(vec![1.0])), instant(2));
+        assert_eq!(
+            error,
+            Err(MemoryError::EmbeddingDimensionMismatch {
+                expected: 2,
+                actual: 1,
+            })
+        );
+        assert_eq!(store.record_count(), 1);
+        assert_eq!(store.indexed_record_count(), 1);
+
+        store
+            .record_at(input("agent-b", "other", Some(vec![1.0])), instant(3))
+            .unwrap();
+        assert_eq!(store.indexed_record_count(), 2);
+    }
+
+    #[test]
+    fn semantic_retrieval_ranks_vectors_and_handles_zero_vectors() {
+        let mut store = MemoryStore::new(config()).unwrap();
+        let exact = store
+            .record_at(input("agent-a", "exact", Some(vec![1.0, 0.0])), instant(1))
+            .unwrap();
+        let orthogonal = store
+            .record_at(
+                input("agent-a", "orthogonal", Some(vec![0.0, 1.0])),
+                instant(2),
+            )
+            .unwrap();
+        store
+            .record_at(input("agent-a", "plain", None), instant(3))
+            .unwrap();
+
+        let matches = store.retrieve("agent-a", Some(&[1.0, 0.0]), 2).unwrap();
+        assert_eq!(matches[0].record.id, exact.id);
+        assert_eq!(matches[1].record.id, orthogonal.id);
+        assert_eq!(matches[0].similarity, Some(1.0));
+        assert_eq!(matches[1].similarity, Some(0.0));
+
+        let zero_query = store.retrieve("agent-a", Some(&[0.0, 0.0]), 8).unwrap();
+        assert!(zero_query
+            .iter()
+            .all(|record| record.similarity == Some(0.0)));
+        assert_eq!(store.retrieve("agent-c", Some(&[1.0]), 8).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn record_validation_and_capacity_fail_without_mutation() {
+        let invalid_config = MemoryStoreConfig {
+            max_records: 0,
+            ..config()
+        };
+        assert!(matches!(
+            MemoryStore::new(invalid_config),
+            Err(MemoryError::InvalidInput("max_records must be positive"))
+        ));
+
+        let mut store = MemoryStore::new(config()).unwrap();
+        assert!(matches!(
+            store.record_at(input("", "content", None), instant(1)),
+            Err(MemoryError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.record_at(input("agent", "", None), instant(1)),
+            Err(MemoryError::InvalidInput(_))
+        ));
+        let mut invalid_metadata = input("agent", "content", None);
+        invalid_metadata.metadata = json!(["not an object"]);
+        assert!(matches!(
+            store.record_at(invalid_metadata, instant(1)),
+            Err(MemoryError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.record_at(input("agent", "empty", Some(vec![])), instant(1)),
+            Err(MemoryError::InvalidInput(_))
+        ));
+        assert_eq!(
+            store.record_at(input("agent", "nan", Some(vec![f32::NAN])), instant(1)),
+            Err(MemoryError::NonFiniteVector)
+        );
+        assert!(matches!(
+            store.record_at(
+                input("agent", "wide", Some(vec![1.0, 2.0, 3.0, 4.0, 5.0])),
+                instant(1)
+            ),
+            Err(MemoryError::CapacityExceeded { .. })
+        ));
+        assert_eq!(store.record_count(), 0);
+
+        let one_record = MemoryStoreConfig {
+            max_records: 1,
+            ..config()
+        };
+        let mut capped_store = MemoryStore::new(one_record).unwrap();
+        capped_store
+            .record_at(input("agent", "one", None), instant(1))
+            .unwrap();
+        assert!(matches!(
+            capped_store.record_at(input("agent", "two", None), instant(2)),
+            Err(MemoryError::CapacityExceeded {
+                resource: "records",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn retrieve_validates_limits_and_embedding_dimensions() {
+        let mut store = MemoryStore::new(config()).unwrap();
+        store
+            .record_at(input("agent", "one", Some(vec![1.0, 0.0])), instant(1))
+            .unwrap();
+        assert!(matches!(
+            store.retrieve("", None, 1),
+            Err(MemoryError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.retrieve("agent", None, 0),
+            Err(MemoryError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.retrieve("agent", None, 9),
+            Err(MemoryError::CapacityExceeded {
+                resource: "retrieve limit",
+                ..
+            })
+        ));
+        assert_eq!(
+            store.retrieve("agent", Some(&[1.0]), 1),
+            Err(MemoryError::EmbeddingDimensionMismatch {
+                expected: 2,
+                actual: 1,
+            })
+        );
+        assert_eq!(
+            store.retrieve("unknown", Some(&[f32::INFINITY]), 1),
+            Err(MemoryError::NonFiniteVector)
+        );
+    }
+
+    #[test]
+    fn cache_uses_canonical_keys_and_replaces_existing_entries() {
+        let mut store = MemoryStore::new(config()).unwrap();
+        let first_key = key(serde_json::from_str(r#"{"nested":{"z":1,"a":2}}"#).unwrap());
+        let second_key = key(serde_json::from_str(r#"{"nested":{"a":2,"z":1}}"#).unwrap());
+        let first_write = store
+            .cache_put_at(
+                first_key,
+                json!({"content": []}),
+                Duration::from_secs(10),
+                instant(1),
+            )
+            .unwrap();
+        assert!(!first_write.replaced);
+        let second_write = store
+            .cache_put_at(
+                second_key.clone(),
+                json!({"content": [{"type": "text", "text": "new"}]}),
+                Duration::from_secs(10),
+                instant(2),
+            )
+            .unwrap();
+        assert!(second_write.replaced);
+        assert_eq!(store.cache_len(), 1);
+        assert!(matches!(
+            store.cache_get_at(&second_key, instant(3)).unwrap(),
+            CacheLookup::Hit { result, .. } if result["content"][0]["text"] == "new"
+        ));
+    }
+
+    #[test]
+    fn cache_expires_evicts_and_deletes_deterministically() {
+        let mut store = MemoryStore::new(MemoryStoreConfig {
+            max_cache_entries: 2,
+            ..config()
+        })
+        .unwrap();
+        let early = key(json!({"id": 1}));
+        let late = key(json!({"id": 2}));
+        let newest = key(json!({"id": 3}));
+        store
+            .cache_put_at(early.clone(), json!({}), Duration::from_secs(2), instant(1))
+            .unwrap();
+        store
+            .cache_put_at(late.clone(), json!({}), Duration::from_secs(9), instant(1))
+            .unwrap();
+        store
+            .cache_put_at(
+                newest.clone(),
+                json!({}),
+                Duration::from_secs(5),
+                instant(1),
+            )
+            .unwrap();
+        assert_eq!(
+            store.cache_get_at(&early, instant(2)).unwrap(),
+            CacheLookup::Miss
+        );
+        assert!(matches!(
+            store.cache_get_at(&late, instant(2)).unwrap(),
+            CacheLookup::Hit { .. }
+        ));
+        assert!(store.cache_delete(&newest).unwrap());
+        assert!(!store.cache_delete(&newest).unwrap());
+
+        store
+            .cache_put_at(
+                newest.clone(),
+                json!({}),
+                Duration::from_secs(1),
+                instant(3),
+            )
+            .unwrap();
+        assert_eq!(
+            store.cache_get_at(&newest, instant(4)).unwrap(),
+            CacheLookup::Miss
+        );
+
+        let mut tied_store = MemoryStore::new(MemoryStoreConfig {
+            max_cache_entries: 1,
+            ..config()
+        })
+        .unwrap();
+        let left = key(json!({"id": "a"}));
+        let right = key(json!({"id": "b"}));
+        tied_store
+            .cache_put_at(left.clone(), json!({}), Duration::from_secs(5), instant(10))
+            .unwrap();
+        tied_store
+            .cache_put_at(
+                right.clone(),
+                json!({}),
+                Duration::from_secs(5),
+                instant(10),
+            )
+            .unwrap();
+        assert!(canonical_cache_key(&left).unwrap() < canonical_cache_key(&right).unwrap());
+        assert_eq!(
+            tied_store.cache_get_at(&left, instant(11)).unwrap(),
+            CacheLookup::Miss
+        );
+        assert!(matches!(
+            tied_store.cache_get_at(&right, instant(11)).unwrap(),
+            CacheLookup::Hit { .. }
+        ));
+    }
+
+    #[test]
+    fn cache_rejects_invalid_inputs_and_clocked_conveniences_work() {
+        let mut store = MemoryStore::new(config()).unwrap();
+        let invalid_arguments = ToolCallCacheKey::new("agent", "tool", json!(["array"]));
+        assert!(matches!(
+            store.cache_put_at(
+                invalid_arguments,
+                json!({}),
+                Duration::from_secs(1),
+                instant(1)
+            ),
+            Err(MemoryError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.cache_put_at(
+                key(json!({})),
+                json!([]),
+                Duration::from_secs(1),
+                instant(1)
+            ),
+            Err(MemoryError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.cache_put_at(key(json!({})), json!({}), Duration::ZERO, instant(1)),
+            Err(MemoryError::InvalidInput(_))
+        ));
+
+        let record = store.record(input("agent", "clocked", None)).unwrap();
+        assert!(record.created_at <= OffsetDateTime::now_utc());
+        store
+            .cache_put(key(json!({"now": true})), json!({}), Duration::from_secs(1))
+            .unwrap();
+        assert!(matches!(
+            store.cache_get(&key(json!({"now": true}))).unwrap(),
+            CacheLookup::Hit { .. }
+        ));
+    }
+
+    proptest! {
+        #[test]
+        fn recent_retrieval_is_reverse_append_order(contents in prop::collection::vec("[a-z]{1,8}", 1..8)) {
+            let mut store = MemoryStore::new(config()).unwrap();
+            let mut ids = Vec::new();
+            for (index, content) in contents.iter().enumerate() {
+                let record = store.record_at(input("agent", content, None), instant(index as i64)).unwrap();
+                ids.push(record.id);
+            }
+
+            let actual = store
+                .retrieve("agent", None, contents.len())
+                .unwrap()
+                .into_iter()
+                .map(|record| record.record.id)
+                .collect::<Vec<_>>();
+            ids.reverse();
+            prop_assert_eq!(actual, ids);
+        }
+
+        #[test]
+        fn canonical_cache_identity_ignores_nested_member_order(
+            first_key in "[a-z]{1,8}",
+            second_key in "[a-z]{1,8}",
+            first_value in any::<i16>(),
+            second_value in any::<i16>(),
+        ) {
+            prop_assume!(first_key != second_key);
+            let mut first_nested = Map::new();
+            first_nested.insert(first_key.clone(), json!(first_value));
+            first_nested.insert(second_key.clone(), json!(second_value));
+            let mut second_nested = Map::new();
+            second_nested.insert(second_key, json!(second_value));
+            second_nested.insert(first_key, json!(first_value));
+
+            let mut store = MemoryStore::new(config()).unwrap();
+            let stored_key = key(Value::Object(Map::from_iter([(
+                "nested".to_owned(),
+                Value::Object(first_nested),
+            )])));
+            let equivalent_key = key(Value::Object(Map::from_iter([(
+                "nested".to_owned(),
+                Value::Object(second_nested),
+            )])));
+            store.cache_put_at(stored_key, json!({"content": []}), Duration::from_secs(1), instant(1)).unwrap();
+            let lookup = store.cache_get_at(&equivalent_key, instant(1)).unwrap();
+            let is_hit = matches!(lookup, CacheLookup::Hit { .. });
+            prop_assert!(is_hit);
+        }
+    }
+}

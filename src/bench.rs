@@ -30,7 +30,6 @@ pub async fn run_benchmark(iterations: usize) -> Result<serde_json::Value, Strin
     let total_time_iouring = start_iouring.elapsed();
 
     // 2. Run epoll (tokio baseline) benchmark
-    let total_time_epoll: Duration;
     let mut hist_epoll = Histogram::<u64>::new(3).unwrap();
 
     let tokio_res = tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -43,17 +42,21 @@ pub async fn run_benchmark(iterations: usize) -> Result<serde_json::Value, Strin
             let val = format!("bench_val_{}", i);
 
             let op_start = Instant::now();
-            let _: () = redis::cmd("SET").arg(&key).arg(&val).query_async(&mut con).await?;
+            let _: () = redis::cmd("SET")
+                .arg(&key)
+                .arg(&val)
+                .query_async(&mut con)
+                .await?;
             let elapsed_us = op_start.elapsed().as_micros() as u64;
             let _ = hist_epoll.record(elapsed_us.max(1));
         }
         Ok::<Duration, redis::RedisError>(start_epoll.elapsed())
     });
 
-    match tokio_res {
-        Ok(duration) => total_time_epoll = duration,
+    let total_time_epoll: Duration = match tokio_res {
+        Ok(duration) => duration,
         Err(e) => return Err(format!("tokio baseline SET failed: {}", e)),
-    }
+    };
 
     // 3. Compute metric comparison
     let iouring_ms = total_time_iouring.as_millis();

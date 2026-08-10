@@ -141,36 +141,69 @@ async fn execute_tool(name: &str, args: &Value) -> Result<String, String> {
 
     match name {
         "redis_set" => {
-            let key = args.get("key").and_then(|k| k.as_str()).ok_or("Missing key")?;
-            let val = args.get("value").and_then(|v| v.as_str()).ok_or("Missing value")?;
+            let key = args
+                .get("key")
+                .and_then(|k| k.as_str())
+                .ok_or("Missing key")?;
+            let val = args
+                .get("value")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing value")?;
             let mut client = RespClient::connect(addr).await.map_err(|e| e.to_string())?;
             client.set(key, val).await.map_err(|e| e.to_string())
         }
         "redis_get" => {
-            let key = args.get("key").and_then(|k| k.as_str()).ok_or("Missing key")?;
+            let key = args
+                .get("key")
+                .and_then(|k| k.as_str())
+                .ok_or("Missing key")?;
             let mut client = RespClient::connect(addr).await.map_err(|e| e.to_string())?;
             client.get(key).await.map_err(|e| e.to_string())
         }
         "redis_del" => {
-            let key = args.get("key").and_then(|k| k.as_str()).ok_or("Missing key")?;
+            let key = args
+                .get("key")
+                .and_then(|k| k.as_str())
+                .ok_or("Missing key")?;
             let mut client = RespClient::connect(addr).await.map_err(|e| e.to_string())?;
             client.del(key).await.map_err(|e| e.to_string())
         }
         "redis_hset" => {
-            let key = args.get("key").and_then(|k| k.as_str()).ok_or("Missing key")?;
-            let field = args.get("field").and_then(|f| f.as_str()).ok_or("Missing field")?;
-            let val = args.get("value").and_then(|v| v.as_str()).ok_or("Missing value")?;
+            let key = args
+                .get("key")
+                .and_then(|k| k.as_str())
+                .ok_or("Missing key")?;
+            let field = args
+                .get("field")
+                .and_then(|f| f.as_str())
+                .ok_or("Missing field")?;
+            let val = args
+                .get("value")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing value")?;
             let mut client = RespClient::connect(addr).await.map_err(|e| e.to_string())?;
-            client.hset(key, field, val).await.map_err(|e| e.to_string())
+            client
+                .hset(key, field, val)
+                .await
+                .map_err(|e| e.to_string())
         }
         "redis_hget" => {
-            let key = args.get("key").and_then(|k| k.as_str()).ok_or("Missing key")?;
-            let field = args.get("field").and_then(|f| f.as_str()).ok_or("Missing field")?;
+            let key = args
+                .get("key")
+                .and_then(|k| k.as_str())
+                .ok_or("Missing key")?;
+            let field = args
+                .get("field")
+                .and_then(|f| f.as_str())
+                .ok_or("Missing field")?;
             let mut client = RespClient::connect(addr).await.map_err(|e| e.to_string())?;
             client.hget(key, field).await.map_err(|e| e.to_string())
         }
         "bench_compare" => {
-            let iterations = args.get("iterations").and_then(|i| i.as_u64()).unwrap_or(1000) as usize;
+            let iterations = args
+                .get("iterations")
+                .and_then(|i| i.as_u64())
+                .unwrap_or(1000) as usize;
             let bench_result = run_benchmark(iterations).await?;
             Ok(serde_json::to_string_pretty(&bench_result).unwrap())
         }

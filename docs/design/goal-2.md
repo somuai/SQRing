@@ -53,6 +53,12 @@ On 2026-08-11, the deterministic test measured 63.529% at capacity 2 and
 cache** as the smallest tied best result for this access sequence. These are
 deterministic cache-hit counts from the test, not general throughput claims.
 
+This tuning uses a single-agent access sequence. The hot tier's capacity is
+global, not per-agent, so this result characterizes single-tenant behavior
+only. Goal 11's full benchmarking, which exercises real multi-agent concurrent
+load, is the point at which this default should be re-validated against
+production-representative traffic, not assumed to hold as-is.
+
 ## Alternatives rejected
 
 - **Full Moka sync/future caches:** rejected for this single-owner native store

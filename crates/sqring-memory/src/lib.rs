@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use mini_moka::unsync::Cache as HotCache;
 use serde_json::{Map, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -25,6 +26,38 @@ pub struct MemoryStoreConfig {
     pub max_cache_entries: usize,
     pub max_vector_dimensions: usize,
     pub max_retrieve_limit: usize,
+    pub hot_tier: Option<HotTierConfig>,
+}
+
+/// Bounded expiry policy for the optional in-process hot tier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotTierConfig {
+    pub max_record_entries: u64,
+    pub max_tool_entries: u64,
+    pub time_to_live: Duration,
+}
+
+/// Observed lookups served by the hot tier since store construction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HotTierStats {
+    pub record_hits: u64,
+    pub record_misses: u64,
+    pub tool_hits: u64,
+    pub tool_misses: u64,
+}
+
+impl HotTierStats {
+    pub fn lookups(self) -> u64 {
+        self.record_hits + self.record_misses + self.tool_hits + self.tool_misses
+    }
+
+    pub fn hits(self) -> u64 {
+        self.record_hits + self.tool_hits
+    }
+
+    pub fn hit_rate(self) -> Option<f64> {
+        (self.lookups() != 0).then(|| self.hits() as f64 / self.lookups() as f64)
+    }
 }
 
 /// Input to a record-oriented episodic write.
@@ -127,6 +160,28 @@ struct CacheEntry {
     expires_at: OffsetDateTime,
 }
 
+struct HotTier {
+    records: HotCache<RecordId, MemoryRecord>,
+    tool_results: HotCache<String, CacheEntry>,
+    stats: HotTierStats,
+}
+
+impl HotTier {
+    fn new(config: &HotTierConfig) -> Self {
+        Self {
+            records: HotCache::builder()
+                .max_capacity(config.max_record_entries)
+                .time_to_live(config.time_to_live)
+                .build(),
+            tool_results: HotCache::builder()
+                .max_capacity(config.max_tool_entries)
+                .time_to_live(config.time_to_live)
+                .build(),
+            stats: HotTierStats::default(),
+        }
+    }
+}
+
 /// A non-`Send`, non-`Sync` single-threaded native memory store.
 pub struct MemoryStore {
     config: MemoryStoreConfig,
@@ -136,12 +191,14 @@ pub struct MemoryStore {
     embeddings: HashMap<RecordId, Vec<f32>>,
     agent_dimensions: HashMap<String, usize>,
     cache: HashMap<String, CacheEntry>,
+    hot_tier: Option<HotTier>,
     _single_threaded: PhantomData<Rc<()>>,
 }
 
 impl MemoryStore {
     pub fn new(config: MemoryStoreConfig) -> Result<Self, MemoryError> {
         validate_config(&config)?;
+        let hot_tier = config.hot_tier.as_ref().map(HotTier::new);
 
         Ok(Self {
             config,
@@ -151,12 +208,17 @@ impl MemoryStore {
             embeddings: HashMap::new(),
             agent_dimensions: HashMap::new(),
             cache: HashMap::new(),
+            hot_tier,
             _single_threaded: PhantomData,
         })
     }
 
     pub fn config(&self) -> &MemoryStoreConfig {
         &self.config
+    }
+
+    pub fn hot_tier_stats(&self) -> Option<HotTierStats> {
+        self.hot_tier.as_ref().map(|tier| tier.stats)
     }
 
     pub fn record(&mut self, input: RecordInput) -> Result<MemoryRecord, MemoryError> {
@@ -201,6 +263,7 @@ impl MemoryStore {
         };
 
         self.records.insert(id, record.clone());
+        self.cache_record_hot(record.clone());
         self.agent_records
             .entry(input.agent_id.clone())
             .or_default()
@@ -242,7 +305,7 @@ impl MemoryStore {
     /// Retrieves semantic matches when `query_vector` is supplied, otherwise
     /// returns recent records in reverse chronological append order.
     pub fn retrieve(
-        &self,
+        &mut self,
         agent_id: &str,
         query_vector: Option<&[f32]>,
         limit: usize,
@@ -256,13 +319,14 @@ impl MemoryStore {
             }
             return Ok(Vec::new());
         };
+        let record_ids = record_ids.clone();
 
         match query_vector {
             None => Ok(record_ids
-                .iter()
+                .into_iter()
                 .rev()
                 .take(limit)
-                .filter_map(|id| self.records.get(id).cloned())
+                .filter_map(|id| self.resolve_record(id))
                 .map(|record| RetrievedRecord {
                     record,
                     similarity: None,
@@ -272,13 +336,13 @@ impl MemoryStore {
                 self.validate_vector_for_agent(agent_id, query_vector)?;
                 let mut matches = Vec::new();
                 for id in record_ids {
-                    let Some(embedding) = self.embeddings.get(id) else {
+                    let Some(embedding) = self.embeddings.get(&id).cloned() else {
                         continue;
                     };
-                    let Some(record) = self.records.get(id).cloned() else {
+                    let Some(record) = self.resolve_record(id) else {
                         continue;
                     };
-                    let similarity = cosine_similarity(query_vector, embedding)?;
+                    let similarity = cosine_similarity(query_vector, &embedding)?;
                     matches.push(RetrievedRecord {
                         record,
                         similarity: Some(similarity),
@@ -339,9 +403,16 @@ impl MemoryStore {
                 .map(|(key, _)| key.clone())
                 .expect("a full cache has an entry");
             self.cache.remove(&eviction_key);
+            if let Some(hot_tier) = &mut self.hot_tier {
+                hot_tier.tool_results.invalidate(&eviction_key);
+            }
         }
 
-        self.cache.insert(key, CacheEntry { result, expires_at });
+        let entry = CacheEntry { result, expires_at };
+        self.cache.insert(key.clone(), entry.clone());
+        if let Some(hot_tier) = &mut self.hot_tier {
+            hot_tier.tool_results.insert(key, entry);
+        }
         Ok(CacheWrite {
             expires_at,
             replaced,
@@ -359,11 +430,30 @@ impl MemoryStore {
         now: OffsetDateTime,
     ) -> Result<CacheLookup, MemoryError> {
         let key = canonical_cache_key(key)?;
+        if let Some(hot_tier) = &mut self.hot_tier {
+            match hot_tier.tool_results.get(&key).cloned() {
+                Some(entry) if entry.expires_at > now => {
+                    hot_tier.stats.tool_hits += 1;
+                    return Ok(CacheLookup::Hit {
+                        result: entry.result,
+                        expires_at: entry.expires_at,
+                    });
+                }
+                Some(_) => hot_tier.tool_results.invalidate(&key),
+                None => {}
+            }
+            hot_tier.stats.tool_misses += 1;
+        }
         match self.cache.get(&key).cloned() {
-            Some(entry) if entry.expires_at > now => Ok(CacheLookup::Hit {
-                result: entry.result,
-                expires_at: entry.expires_at,
-            }),
+            Some(entry) if entry.expires_at > now => {
+                if let Some(hot_tier) = &mut self.hot_tier {
+                    hot_tier.tool_results.insert(key.clone(), entry.clone());
+                }
+                Ok(CacheLookup::Hit {
+                    result: entry.result,
+                    expires_at: entry.expires_at,
+                })
+            }
             Some(_) => {
                 self.cache.remove(&key);
                 Ok(CacheLookup::Miss)
@@ -374,6 +464,9 @@ impl MemoryStore {
 
     pub fn cache_delete(&mut self, key: &ToolCallCacheKey) -> Result<bool, MemoryError> {
         let key = canonical_cache_key(key)?;
+        if let Some(hot_tier) = &mut self.hot_tier {
+            hot_tier.tool_results.invalidate(&key);
+        }
         Ok(self.cache.remove(&key).is_some())
     }
 
@@ -431,11 +524,16 @@ impl MemoryStore {
             self.agent_records.remove(&agent_id);
         }
         self.embeddings.remove(&record_id);
+        if let Some(hot_tier) = &mut self.hot_tier {
+            hot_tier.records.invalidate(&record_id);
+        }
         self.refresh_agent_dimension(&agent_id);
         Some(record)
     }
 
     fn refresh_agent_dimension(&mut self, agent_id: &str) {
+        // Correctness-first reference behavior: recompute after every removal,
+        // including a log-only record, so no stale dimension can survive.
         let dimension = self.agent_records.get(agent_id).and_then(|record_ids| {
             record_ids
                 .iter()
@@ -449,6 +547,27 @@ impl MemoryStore {
                 self.agent_dimensions.remove(agent_id);
             }
         }
+    }
+
+    fn cache_record_hot(&mut self, record: MemoryRecord) {
+        if let Some(hot_tier) = &mut self.hot_tier {
+            hot_tier.records.insert(record.id, record);
+        }
+    }
+
+    fn resolve_record(&mut self, record_id: RecordId) -> Option<MemoryRecord> {
+        if let Some(hot_tier) = &mut self.hot_tier {
+            if let Some(record) = hot_tier.records.get(&record_id).cloned() {
+                hot_tier.stats.record_hits += 1;
+                return Some(record);
+            }
+            hot_tier.stats.record_misses += 1;
+        }
+        let record = self.records.get(&record_id).cloned();
+        if let (Some(hot_tier), Some(record)) = (&mut self.hot_tier, &record) {
+            hot_tier.records.insert(record_id, record.clone());
+        }
+        record
     }
 }
 
@@ -470,6 +589,16 @@ fn validate_config(config: &MemoryStoreConfig) -> Result<(), MemoryError> {
         return Err(MemoryError::InvalidInput(
             "max_retrieve_limit must be positive",
         ));
+    }
+    if let Some(hot_tier) = &config.hot_tier {
+        if hot_tier.max_record_entries == 0 || hot_tier.max_tool_entries == 0 {
+            return Err(MemoryError::InvalidInput(
+                "hot-tier capacities must be positive",
+            ));
+        }
+        if hot_tier.time_to_live.is_zero() {
+            return Err(MemoryError::InvalidInput("hot-tier TTL must be positive"));
+        }
     }
     Ok(())
 }
@@ -614,6 +743,19 @@ mod tests {
             max_cache_entries: 3,
             max_vector_dimensions: 4,
             max_retrieve_limit: 8,
+            hot_tier: None,
+        }
+    }
+
+    fn hot_config(record_entries: u64, tool_entries: u64) -> MemoryStoreConfig {
+        MemoryStoreConfig {
+            max_cache_entries: 16,
+            hot_tier: Some(HotTierConfig {
+                max_record_entries: record_entries,
+                max_tool_entries: tool_entries,
+                time_to_live: Duration::from_secs(60),
+            }),
+            ..config()
         }
     }
 
@@ -1101,6 +1243,120 @@ mod tests {
             store.cache_get(&key(json!({"now": true}))).unwrap(),
             CacheLookup::Hit { .. }
         ));
+    }
+
+    #[test]
+    fn hot_and_uncached_reads_return_identical_data() {
+        let mut hot = MemoryStore::new(hot_config(4, 4)).unwrap();
+        let mut uncached = MemoryStore::new(config()).unwrap();
+        for index in 0..4 {
+            let content = format!("record-{index}");
+            let input = input("agent", &content, Some(vec![index as f32, 1.0]));
+            assert_eq!(
+                hot.record_at(input.clone(), instant(index)),
+                uncached.record_at(input, instant(index))
+            );
+        }
+        let cache_key = key(json!({"city": "Pune"}));
+        let result = json!({"content": [{"type": "text", "text": "sunny"}]});
+        assert_eq!(
+            hot.cache_put_at(
+                cache_key.clone(),
+                result.clone(),
+                Duration::from_secs(10),
+                instant(10)
+            ),
+            uncached.cache_put_at(
+                cache_key.clone(),
+                result,
+                Duration::from_secs(10),
+                instant(10)
+            )
+        );
+
+        for _ in 0..2 {
+            assert_eq!(
+                hot.retrieve("agent", None, 4),
+                uncached.retrieve("agent", None, 4)
+            );
+            assert_eq!(
+                hot.retrieve("agent", Some(&[1.0, 1.0]), 4),
+                uncached.retrieve("agent", Some(&[1.0, 1.0]), 4)
+            );
+            assert_eq!(
+                hot.cache_get_at(&cache_key, instant(11)),
+                uncached.cache_get_at(&cache_key, instant(11))
+            );
+        }
+        assert!(hot.hot_tier_stats().unwrap().hits() > 0);
+
+        assert_eq!(
+            hot.cache_get_at(&cache_key, instant(20)),
+            uncached.cache_get_at(&cache_key, instant(20))
+        );
+        assert_eq!(
+            hot.cache_delete(&cache_key),
+            uncached.cache_delete(&cache_key)
+        );
+        assert_eq!(
+            hot.record_delete("agent", 1),
+            uncached.record_delete("agent", 1)
+        );
+        assert_eq!(
+            hot.retrieve("agent", None, 3),
+            uncached.retrieve("agent", None, 3)
+        );
+    }
+
+    #[test]
+    fn hot_tier_capacity_is_tuned_against_agent_memory_accesses() {
+        fn measured_hit_rate(capacity: u64) -> f64 {
+            let mut store = MemoryStore::new(hot_config(capacity, capacity)).unwrap();
+            for index in 0..12 {
+                let content = format!("record-{index}");
+                store
+                    .record_at(input("agent", &content, None), instant(index))
+                    .unwrap();
+                let tool_key = ToolCallCacheKey::new("agent", format!("tool-{index}"), json!({}));
+                store
+                    .cache_put_at(
+                        tool_key,
+                        json!({"content": []}),
+                        Duration::from_secs(60),
+                        instant(index),
+                    )
+                    .unwrap();
+            }
+            for _ in 0..20 {
+                for limit in [1, 2, 4, 2] {
+                    store.retrieve("agent", None, limit).unwrap();
+                }
+                for index in [8, 9, 10, 11, 8, 9, 10, 11] {
+                    let tool_key =
+                        ToolCallCacheKey::new("agent", format!("tool-{index}"), json!({}));
+                    store.cache_get_at(&tool_key, instant(30)).unwrap();
+                }
+            }
+            store.hot_tier_stats().unwrap().hit_rate().unwrap()
+        }
+
+        let measurements = [2_u64, 4, 8]
+            .into_iter()
+            .map(|capacity| (capacity, measured_hit_rate(capacity)))
+            .collect::<Vec<_>>();
+        let selected = measurements
+            .iter()
+            .reduce(|best, candidate| {
+                if candidate.1 > best.1 {
+                    candidate
+                } else {
+                    best
+                }
+            })
+            .unwrap();
+        eprintln!("hot-tier capacity measurements: {measurements:?}; selected: {selected:?}");
+        assert_eq!(selected.0, 4);
+        assert!(selected.1 > measurements[0].1);
     }
 
     #[test]

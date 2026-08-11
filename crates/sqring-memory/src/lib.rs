@@ -270,17 +270,20 @@ impl MemoryStore {
                 .collect()),
             Some(query_vector) => {
                 self.validate_vector_for_agent(agent_id, query_vector)?;
-                let mut matches: Vec<_> = record_ids
-                    .iter()
-                    .filter_map(|id| {
-                        let embedding = self.embeddings.get(id)?;
-                        let record = self.records.get(id)?.clone();
-                        Some(RetrievedRecord {
-                            record,
-                            similarity: Some(cosine_similarity(query_vector, embedding)),
-                        })
-                    })
-                    .collect();
+                let mut matches = Vec::new();
+                for id in record_ids {
+                    let Some(embedding) = self.embeddings.get(id) else {
+                        continue;
+                    };
+                    let Some(record) = self.records.get(id).cloned() else {
+                        continue;
+                    };
+                    let similarity = cosine_similarity(query_vector, embedding)?;
+                    matches.push(RetrievedRecord {
+                        record,
+                        similarity: Some(similarity),
+                    });
+                }
 
                 matches.sort_by(|left, right| {
                     right
@@ -417,9 +420,9 @@ impl MemoryStore {
         let record = self.records.remove(&record_id)?;
         let agent_id = record.agent_id.clone();
         let remove_agent_entry = if let Some(record_ids) = self.agent_records.get_mut(&agent_id) {
-            if let Some(position) = record_ids.iter().position(|id| *id == record_id) {
-                record_ids.remove(position);
-            }
+            // Eviction and explicit deletion share this path. Retain only live
+            // IDs so retrieval's limit is applied to records, never tombstones.
+            record_ids.retain(|id| *id != record_id);
             record_ids.is_empty()
         } else {
             false
@@ -569,12 +572,13 @@ fn expiry_at(now: OffsetDateTime, ttl: Duration) -> Result<OffsetDateTime, Memor
     ))
 }
 
-fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
-    assert_eq!(
-        left.len(),
-        right.len(),
-        "cosine similarity requires equal vector lengths"
-    );
+fn cosine_similarity(left: &[f32], right: &[f32]) -> Result<f32, MemoryError> {
+    if left.len() != right.len() {
+        return Err(MemoryError::EmbeddingDimensionMismatch {
+            expected: left.len(),
+            actual: right.len(),
+        });
+    }
     let (dot, left_norm, right_norm) = left.iter().zip(right).fold(
         (0.0_f64, 0.0_f64, 0.0_f64),
         |(dot, left_norm, right_norm), (left, right)| {
@@ -589,9 +593,9 @@ fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
     );
     let denominator = left_norm.sqrt() * right_norm.sqrt();
     if denominator == 0.0 {
-        0.0
+        Ok(0.0)
     } else {
-        (dot / denominator) as f32
+        Ok((dot / denominator) as f32)
     }
 }
 
@@ -837,6 +841,57 @@ mod tests {
     }
 
     #[test]
+    fn record_removals_prune_agent_index_so_retrieve_fills_its_limit() {
+        let mut store = MemoryStore::new(MemoryStoreConfig {
+            max_records: 5,
+            ..config()
+        })
+        .unwrap();
+        let mut original_records = Vec::new();
+        for index in 1..=5 {
+            let content = format!("record-{index}");
+            original_records.push(
+                store
+                    .record_at(input("agent", &content, None), instant(index))
+                    .unwrap(),
+            );
+        }
+
+        assert!(store
+            .record_delete("agent", original_records[4].id)
+            .unwrap());
+        assert!(store
+            .record_delete("agent", original_records[3].id)
+            .unwrap());
+        assert_eq!(
+            store
+                .retrieve("agent", None, 3)
+                .unwrap()
+                .into_iter()
+                .map(|record| record.record.content)
+                .collect::<Vec<_>>(),
+            vec!["record-3", "record-2", "record-1"]
+        );
+
+        for index in 6..=8 {
+            let content = format!("record-{index}");
+            store
+                .record_at(input("agent", &content, None), instant(index))
+                .unwrap();
+        }
+
+        assert_eq!(
+            store
+                .retrieve("agent", None, 5)
+                .unwrap()
+                .into_iter()
+                .map(|record| record.record.content)
+                .collect::<Vec<_>>(),
+            vec!["record-8", "record-7", "record-6", "record-3", "record-2"]
+        );
+    }
+
+    #[test]
     fn record_delete_is_tenant_scoped_and_cleans_up_embeddings() {
         let mut store = MemoryStore::new(config()).unwrap();
         let record = store
@@ -1049,9 +1104,14 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "cosine similarity requires equal vector lengths")]
     fn cosine_similarity_rejects_mismatched_lengths() {
-        cosine_similarity(&[1.0], &[1.0, 0.0]);
+        assert_eq!(
+            cosine_similarity(&[1.0], &[1.0, 0.0]),
+            Err(MemoryError::EmbeddingDimensionMismatch {
+                expected: 1,
+                actual: 2,
+            })
+        );
     }
 
     proptest! {

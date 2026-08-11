@@ -46,6 +46,9 @@ but do not guard against this partial-write failure mode.
   later valid `memory_record` rolls off that agent's oldest record and any
   attached embedding. Explicit deletion uses the same cleanup path. Record-ID
   exhaustion remains an independent, terminal allocation failure.
+- Both record deletion and retention eviction remove the ID from that agent's
+  chronological index before retrieval. A retrieval limit therefore applies to
+  live records rather than stale index entries.
 - `metadata` is a JSON object and defaults to `{}`.
 - An optional vector must be non-empty, finite, and within the configured
   dimension limit. The first indexed record for an agent establishes that
@@ -154,7 +157,7 @@ The crate returns typed errors, never silently substitutes values:
 | `CapacityExceeded` | vector-dimension or retrieval-limit bound would be exceeded; record retention rolls over instead |
 | `RecordIdExhausted` | no further monotonic record ID can be allocated; retention cannot resolve ID-space exhaustion |
 | `NonFiniteVector` | a vector contains `NaN` or infinity |
-| `EmbeddingDimensionMismatch` | a vector or query differs from the agent's established dimension |
+| `EmbeddingDimensionMismatch` | a vector or query differs from the agent's established dimension, or an internal cosine comparison receives unequal lengths |
 
 `CapacityExceeded { resource: "records", .. }` is no longer reachable and has
 been removed: a record-capacity condition always rolls over that same agent's
@@ -181,6 +184,6 @@ and runs:
 cargo llvm-cov --package sqring-memory --lib --summary-only --fail-under-lines 90
 ```
 
-On 2026-08-11, that command passed with 15 unit/property tests and **96.95%
-line coverage** (732 of 755 executable lines). The result is measured locally
+On 2026-08-11, that command passed with 16 unit/property tests and **97.00%
+line coverage** (776 of 800 executable lines). The result is measured locally
 on this workspace; it is not a performance claim.

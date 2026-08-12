@@ -45,19 +45,23 @@ hits, misses, eviction, expiry, and explicit deletion.
 
 The hit-rate test will use a fixed agent-memory-shaped sequence: repeated recent
 recall plus a small working set of tool calls, interleaved with colder historical
-records and calls. It will measure multiple entry capacities and retain the
-smallest capacity that reaches the best measured hit rate for that sequence.
+records and calls. It measures multiple entry capacities against that fixed
+sequence; it is not a production-representative tuning workload.
 
 On 2026-08-11, the deterministic test measured 63.529% at capacity 2 and
-97.647% at both capacities 4 and 8. It therefore selects **4 entries per hot
-cache** as the smallest tied best result for this access sequence. These are
-deterministic cache-hit counts from the test, not general throughput claims.
+97.647% at both capacities 4 and 8. Its hot working set is constructed with
+exactly four distinct records and four distinct tool keys, so capacity 4 fitting
+that set follows from the construction rather than demonstrating a diminishing-
+returns point on a longer-tailed access distribution. **4 entries per hot cache**
+is therefore a reasonable starting default, not an empirically discovered
+optimum. These are deterministic cache-hit counts from the test, not general
+throughput claims.
 
 This tuning uses a single-agent access sequence. The hot tier's capacity is
 global, not per-agent, so this result characterizes single-tenant behavior
 only. Goal 11's full benchmarking, which exercises real multi-agent concurrent
-load, is the point at which this default should be re-validated against
-production-representative traffic, not assumed to hold as-is.
+load with a genuine head/tail access distribution, is the point at which this
+default should be decided, not assumed to hold as-is.
 
 ## Alternatives rejected
 

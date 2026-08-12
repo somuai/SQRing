@@ -10,9 +10,16 @@ resolver = "2"
 
 [dependencies]
 monoio = "0.2"
+monoio-http = "0.3.12"
 tokio = { version = "1.35", features = ["full"] }
 redis = { version = "0.24", features = ["tokio-comp"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1.0"
 hdrhistogram = "7.5"
+http = "1.4"
+rmcp = { version = "3.1.2", default-features = false }
+uuid = { version = "1.22", features = ["v4"] }
+
+[dev-dependencies]
+proptest = "1.7"

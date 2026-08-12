@@ -2,7 +2,16 @@ use crate::bench::run_benchmark;
 use crate::resp::RespClient;
 use serde_json::{json, Value};
 
+/// The established stdio contract. Streamable HTTP deliberately negotiates a
+/// newer protocol revision in `crate::http` because it did not exist in this
+/// revision.
+pub const STDIO_PROTOCOL_VERSION: &str = "2024-11-05";
+
 pub async fn handle_request(req_str: &str) -> Option<Value> {
+    handle_request_with_protocol(req_str, STDIO_PROTOCOL_VERSION).await
+}
+
+pub async fn handle_request_with_protocol(req_str: &str, protocol_version: &str) -> Option<Value> {
     let req: Value = match serde_json::from_str(req_str) {
         Ok(v) => v,
         Err(_) => return None,
@@ -16,7 +25,7 @@ pub async fn handle_request(req_str: &str) -> Option<Value> {
             "jsonrpc": "2.0",
             "id": id,
             "result": {
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": protocol_version,
                 "capabilities": {
                     "tools": {}
                 },

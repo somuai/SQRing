@@ -1,0 +1,449 @@
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    io::{self, Write},
+    net::TcpListener,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::Barrier,
+    task::JoinSet,
+};
+
+const INITIALIZE_HTTP: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"goal-3-live-test","version":"1.0"}}}"#;
+const TOOLS_LIST: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
+const INITIALIZE_BATCH: &str = r#"[{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"goal-3-live-test","version":"1.0"}}},{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}]"#;
+
+struct RunningServer {
+    child: Child,
+    addr: String,
+}
+
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(Debug)]
+struct RawResponse {
+    status: u16,
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+#[derive(Debug)]
+struct SweepResult {
+    connections: usize,
+    successes: usize,
+    failures: usize,
+    elapsed: Duration,
+    p50: Duration,
+    p95: Duration,
+    p99: Duration,
+}
+
+#[test]
+fn stdio_and_streamable_http_conform_on_initialize_and_tools_list() {
+    let stdio = run_stdio_conformance();
+    assert_eq!(
+        stdio[0]
+            .pointer("/result/protocolVersion")
+            .and_then(Value::as_str),
+        Some("2024-11-05")
+    );
+
+    let server = start_http_server();
+    let initialize = block_on(http_post(&server.addr, INITIALIZE_HTTP, None)).unwrap();
+    assert_eq!(initialize.status, 200);
+    let first_session_id = session_id(&initialize);
+    let initialize_json: Value = serde_json::from_slice(&initialize.body).unwrap();
+    assert_eq!(
+        initialize_json
+            .pointer("/result/protocolVersion")
+            .and_then(Value::as_str),
+        Some("2025-03-26")
+    );
+
+    let tools = block_on(http_post(&server.addr, TOOLS_LIST, Some(&first_session_id))).unwrap();
+    assert_eq!(tools.status, 200);
+    let http_tools: Value = serde_json::from_slice(&tools.body).unwrap();
+    assert_eq!(stdio[1]["result"]["tools"], http_tools["result"]["tools"]);
+
+    let batch_initialize = block_on(http_post(&server.addr, INITIALIZE_BATCH, None)).unwrap();
+    assert_eq!(batch_initialize.status, 200);
+    assert!(serde_json::from_slice::<Value>(&batch_initialize.body)
+        .unwrap()
+        .is_array());
+    let batch_session_id = session_id(&batch_initialize);
+    let response_only = block_on(http_post(
+        &server.addr,
+        r#"{"jsonrpc":"2.0","id":99,"result":{}}"#,
+        Some(&batch_session_id),
+    ))
+    .unwrap();
+    assert_eq!(response_only.status, 202);
+}
+
+#[test]
+fn http_session_lifecycle_survives_abrupt_sse_disconnect_and_honors_delete() {
+    let server = start_http_server();
+    let initialize = block_on(http_post(&server.addr, INITIALIZE_HTTP, None)).unwrap();
+    let session_id = session_id(&initialize);
+
+    block_on(async {
+        let mut stream = TcpStream::connect(&server.addr).await.unwrap();
+        let request = format!(
+            "GET /mcp HTTP/1.1\r\nHost: {}\r\nAccept: text/event-stream\r\nMcp-Session-Id: {session_id}\r\nConnection: close\r\n\r\n",
+            server.addr
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+    });
+    std::thread::sleep(Duration::from_millis(350));
+
+    let still_live = block_on(http_post(&server.addr, TOOLS_LIST, Some(&session_id))).unwrap();
+    assert_eq!(still_live.status, 200);
+
+    let deleted = block_on(http_request(
+        &server.addr,
+        "DELETE",
+        &[("Mcp-Session-Id", &session_id)],
+        &[],
+    ))
+    .unwrap();
+    assert_eq!(deleted.status, 204);
+
+    let expired = block_on(http_post(&server.addr, TOOLS_LIST, Some(&session_id))).unwrap();
+    assert_eq!(expired.status, 404);
+}
+
+#[test]
+fn http_rejects_bad_origin_headers_bodies_and_json_rpc_without_crashing() {
+    let server = start_http_server();
+
+    let invalid_json = block_on(http_post(&server.addr, "{", None)).unwrap();
+    assert_eq!(invalid_json.status, 400);
+    assert_eq!(json_error_message(&invalid_json), "Malformed JSON");
+
+    let invalid_envelope = block_on(http_post(&server.addr, r#"{"jsonrpc":"2.0"}"#, None)).unwrap();
+    assert_eq!(invalid_envelope.status, 400);
+    assert_eq!(
+        json_error_message(&invalid_envelope),
+        "Invalid JSON-RPC request"
+    );
+
+    let missing_accept = block_on(http_request(
+        &server.addr,
+        "POST",
+        &[("Content-Type", "application/json")],
+        INITIALIZE_HTTP.as_bytes(),
+    ))
+    .unwrap();
+    assert_eq!(missing_accept.status, 406);
+
+    let forbidden_origin = block_on(http_request(
+        &server.addr,
+        "POST",
+        &[
+            ("Accept", "application/json, text/event-stream"),
+            ("Content-Type", "application/json"),
+            ("Origin", "https://attacker.example"),
+        ],
+        INITIALIZE_HTTP.as_bytes(),
+    ))
+    .unwrap();
+    assert_eq!(forbidden_origin.status, 403);
+
+    let oversized = block_on(http_request_with_declared_length(
+        &server.addr,
+        "POST",
+        &[
+            ("Accept", "application/json, text/event-stream"),
+            ("Content-Type", "application/json"),
+        ],
+        1_048_577,
+    ))
+    .unwrap();
+    assert_eq!(oversized.status, 413);
+
+    let still_serving = block_on(http_post(&server.addr, INITIALIZE_HTTP, None)).unwrap();
+    assert_eq!(still_serving.status, 200);
+}
+
+#[test]
+fn live_server_concurrency_sweep_uses_real_tcp_clients() {
+    let server = start_http_server();
+    let mut results = Vec::new();
+    for connections in [10, 100, 1000, 2000, 4000, 8000] {
+        let result = block_on(run_sweep(&server.addr, connections));
+        assert_eq!(
+            result.failures, 0,
+            "sweep at N={connections} failed: {result:?}"
+        );
+        assert_eq!(result.successes, connections);
+        println!(
+            "Goal 3 live HTTP sweep: N={} success={} errors={} elapsed_ms={} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3}",
+            result.connections,
+            result.successes,
+            result.failures,
+            result.elapsed.as_millis(),
+            millis(result.p50),
+            millis(result.p95),
+            millis(result.p99),
+        );
+        results.push(result);
+    }
+
+    assert!(results
+        .windows(2)
+        .all(|pair| pair[1].connections > pair[0].connections));
+}
+
+fn run_stdio_conformance() -> Vec<Value> {
+    let binary = binary_path();
+    let mut child = Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start stdio server");
+    let request = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"goal-3-live-test\",\"version\":\"1.0\"}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
+    );
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.as_bytes())
+        .expect("write stdio requests");
+    let output = child.wait_with_output().expect("wait for stdio server");
+    assert!(output.status.success());
+    String::from_utf8(output.stdout)
+        .expect("stdio response is utf-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("stdio response is JSON-RPC"))
+        .collect()
+}
+
+fn start_http_server() -> RunningServer {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("reserve a local port");
+    let addr = listener.local_addr().unwrap().to_string();
+    drop(listener);
+
+    let child = Command::new(binary_path())
+        .args(["--transport", "http", "--listen", &addr])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start Streamable HTTP server");
+    wait_for_server(&addr);
+    RunningServer { child, addr }
+}
+
+fn binary_path() -> String {
+    std::env::var("CARGO_BIN_EXE_iouring-mcp-redis")
+        .expect("Cargo provides the compiled server binary path")
+}
+
+fn wait_for_server(addr: &str) {
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(addr).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("server did not listen at {addr}");
+}
+
+fn session_id(response: &RawResponse) -> String {
+    response
+        .headers
+        .get("mcp-session-id")
+        .cloned()
+        .expect("initialize response includes Mcp-Session-Id")
+}
+
+fn json_error_message(response: &RawResponse) -> String {
+    let body: Value = serde_json::from_slice(&response.body).unwrap();
+    body.pointer("/error/message")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_string()
+}
+
+async fn run_sweep(addr: &str, connections: usize) -> SweepResult {
+    let barrier = std::sync::Arc::new(Barrier::new(connections));
+    let started = Instant::now();
+    let mut tasks = JoinSet::new();
+
+    for _ in 0..connections {
+        let addr = addr.to_string();
+        let barrier = barrier.clone();
+        tasks.spawn(async move {
+            let initialized = http_post(&addr, INITIALIZE_HTTP, None).await;
+            barrier.wait().await;
+            let request_started = Instant::now();
+            let result = match initialized {
+                Ok(response) if response.status == 200 => {
+                    let session_id = session_id(&response);
+                    http_post(&addr, TOOLS_LIST, Some(&session_id)).await
+                }
+                Ok(response) => Err(io::Error::other(format!(
+                    "initialize returned HTTP {}",
+                    response.status
+                ))),
+                Err(error) => Err(error),
+            };
+            (
+                request_started.elapsed(),
+                result.map(|response| response.status == 200),
+            )
+        });
+    }
+
+    let mut latencies = Vec::with_capacity(connections);
+    let mut failures = 0;
+    while let Some(result) = tasks.join_next().await {
+        let (latency, result) = result.expect("client task did not panic");
+        match result {
+            Ok(true) => latencies.push(latency),
+            Ok(false) | Err(_) => failures += 1,
+        }
+    }
+    latencies.sort_unstable();
+    let successes = latencies.len();
+
+    SweepResult {
+        connections,
+        successes,
+        failures,
+        elapsed: started.elapsed(),
+        p50: percentile(&latencies, 0.50),
+        p95: percentile(&latencies, 0.95),
+        p99: percentile(&latencies, 0.99),
+    }
+}
+
+async fn http_post(addr: &str, body: &str, session_id: Option<&str>) -> io::Result<RawResponse> {
+    let mut headers = vec![
+        ("Accept", "application/json, text/event-stream"),
+        ("Content-Type", "application/json"),
+    ];
+    if let Some(session_id) = session_id {
+        headers.push(("Mcp-Session-Id", session_id));
+    }
+    http_request(addr, "POST", &headers, body.as_bytes()).await
+}
+
+async fn http_request(
+    addr: &str,
+    method: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> io::Result<RawResponse> {
+    let mut stream = TcpStream::connect(addr).await?;
+    let mut request = format!(
+        "{method} /mcp HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        request.push_str(name);
+        request.push_str(": ");
+        request.push_str(value);
+        request.push_str("\r\n");
+    }
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).await?;
+    if let Err(error) = stream.write_all(body).await {
+        // The size-gate test deliberately lets the server reject from headers
+        // before accepting the body, which can close the peer while the client
+        // is still writing. Keep reading its HTTP response in that case.
+        if error.kind() != io::ErrorKind::BrokenPipe
+            && error.kind() != io::ErrorKind::ConnectionReset
+        {
+            return Err(error);
+        }
+    }
+    let _ = stream.shutdown().await;
+
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await?;
+    parse_response(&response)
+}
+
+async fn http_request_with_declared_length(
+    addr: &str,
+    method: &str,
+    headers: &[(&str, &str)],
+    content_length: usize,
+) -> io::Result<RawResponse> {
+    let mut stream = TcpStream::connect(addr).await?;
+    let mut request = format!(
+        "{method} /mcp HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {content_length}\r\n"
+    );
+    for (name, value) in headers {
+        request.push_str(name);
+        request.push_str(": ");
+        request.push_str(value);
+        request.push_str("\r\n");
+    }
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).await?;
+    stream.shutdown().await?;
+
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await?;
+    parse_response(&response)
+}
+
+fn parse_response(response: &[u8]) -> io::Result<RawResponse> {
+    let Some(head_end) = response.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "response lacks HTTP header terminator",
+        ));
+    };
+    let head = std::str::from_utf8(&response[..head_end])
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|status| status.parse::<u16>().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid status line"))?;
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_string()))
+        .collect();
+    Ok(RawResponse {
+        status,
+        headers,
+        body: response[head_end + 4..].to_vec(),
+    })
+}
+
+fn percentile(values: &[Duration], percentile: f64) -> Duration {
+    if values.is_empty() {
+        return Duration::ZERO;
+    }
+    let index = ((values.len() - 1) as f64 * percentile).ceil() as usize;
+    values[index]
+}
+
+fn millis(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1_000.0
+}
+
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}

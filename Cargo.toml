@@ -5,7 +5,7 @@ edition = "2021"
 description = "An MCP server using monoio (io_uring) for high-performance Redis state storage for AI agents"
 
 [workspace]
-members = [".", "crates/sqring-memory", "crates/sqring-shard"]
+members = [".", "crates/sqring-memory", "crates/sqring-shard", "crates/sqring-gateway"]
 resolver = "2"
 
 [dependencies]
@@ -20,6 +20,10 @@ hdrhistogram = "7.5"
 http = "1.4"
 rmcp = { version = "3.1.2", default-features = false }
 uuid = { version = "1.22", features = ["v4"] }
+sqring-gateway = { path = "crates/sqring-gateway" }
+sqring-memory = { path = "crates/sqring-memory" }
+sqring-shard = { path = "crates/sqring-shard" }
 
 [dev-dependencies]
 proptest = "1.7"
+futures-lite = "2.6"

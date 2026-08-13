@@ -1,0 +1,8 @@
+{
+  "name": "sqring-goal-5-third-party-fixture",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": {
+    "@modelcontextprotocol/server-everything": "2026.7.4"
+  }
+}

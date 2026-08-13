@@ -1,0 +1,20 @@
+[package]
+name = "sqring-gateway"
+version = "0.1.0"
+edition = "2021"
+description = "Transparent MCP gateway with native SQRing memory-tool injection"
+license = "MIT"
+
+[dependencies]
+async-io = "2.6"
+flume = "0.11"
+futures-lite = "2.6"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde_json = "1.0"
+sqring-memory = { path = "../sqring-memory" }
+sqring-shard = { path = "../sqring-shard" }
+thiserror = "2.0"
+time = { version = "0.3", features = ["formatting"] }
+
+[dev-dependencies]
+proptest = "1.7"

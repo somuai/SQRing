@@ -16,6 +16,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+          cache: npm
+          cache-dependency-path: tests/fixtures/mcp-everything/package-lock.json
+      - name: Install pinned third-party MCP fixture
+        working-directory: tests/fixtures/mcp-everything
+        run: npm ci --ignore-scripts
       - run: cargo build --workspace --all-targets
       - run: cargo test --workspace --all-targets
       - name: sqring-shard io_uring parity

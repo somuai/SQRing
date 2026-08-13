@@ -32,6 +32,28 @@ jobs:
       - name: sqring-shard legacy epoll parity
         if: runner.os == 'Linux'
         run: cargo test -p sqring-shard --no-default-features --features legacy-runtime
+      - name: Goal 6 persistence io_uring parity and 50-run SIGKILL recovery
+        if: runner.os == 'Linux'
+        run: >-
+          cargo test -p sqring-persist --no-default-features
+          --features io-uring-runtime -- --nocapture --test-threads=1
+      - name: Goal 6 persistence legacy epoll parity and 50-run SIGKILL recovery
+        if: runner.os == 'Linux'
+        run: >-
+          cargo test -p sqring-persist --no-default-features
+          --features legacy-runtime -- --nocapture --test-threads=1
+      - name: Goal 6 registered-buffer benchmark
+        if: runner.os == 'Linux'
+        run: >-
+          cargo run --release -p sqring-persist --no-default-features
+          --features io-uring-runtime --bin goal6-buffer-bench |
+          tee goal6-buffer-bench.json
+      - name: Upload Goal 6 registered-buffer measurements
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: goal6-buffer-benchmark
+          path: goal6-buffer-bench.json
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --all -- --check
       - run: rustup component add llvm-tools-preview

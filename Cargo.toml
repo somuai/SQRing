@@ -5,8 +5,19 @@ edition = "2021"
 description = "An MCP server using monoio (io_uring) for high-performance Redis state storage for AI agents"
 
 [workspace]
-members = [".", "crates/sqring-memory", "crates/sqring-shard", "crates/sqring-gateway"]
+members = [
+    ".",
+    "crates/sqring-memory",
+    "crates/sqring-shard",
+    "crates/sqring-gateway",
+    "crates/sqring-persist",
+]
 resolver = "2"
+
+[patch.crates-io]
+# Goal 6 pins a reviewed Monoio 0.2.4 extension for fixed registered buffers;
+# see docs/design/goal-6.md and third_party/monoio/SQRING_PATCH.md.
+monoio = { path = "third_party/monoio" }
 
 [dependencies]
 monoio = "0.2"

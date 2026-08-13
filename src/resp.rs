@@ -1,15 +1,25 @@
 use anyhow::{anyhow, Result};
+use monoio::buf::FixedBufferRegistry;
 use monoio::io::{AsyncReadRent, AsyncWriteRentExt};
 use monoio::net::TcpStream;
 
+const RESP_FIXED_BUFFER_SIZE: usize = 16 * 1024;
+const RESP_SHARED_BUFFER_COUNT: u16 = 64;
+
 pub struct RespClient {
     stream: TcpStream,
+    fixed_buffers: FixedBufferRegistry,
 }
 
 impl RespClient {
     pub async fn connect(addr: &str) -> Result<Self> {
         let stream = TcpStream::connect(addr).await?;
-        Ok(Self { stream })
+        let fixed_buffers =
+            FixedBufferRegistry::shared(RESP_SHARED_BUFFER_COUNT, RESP_FIXED_BUFFER_SIZE)?;
+        Ok(Self {
+            stream,
+            fixed_buffers,
+        })
     }
 
     pub async fn send_command(&mut self, args: &[&str]) -> Result<String> {
@@ -18,13 +28,27 @@ impl RespClient {
             cmd.push_str(&format!("${}\r\n{}\r\n", arg.len(), arg));
         }
 
-        let buf = cmd.into_bytes();
-        let (res, _buf) = self.stream.write_all(buf).await;
-        res?;
+        let command = cmd.into_bytes();
+        if command.len() <= RESP_FIXED_BUFFER_SIZE {
+            let mut write_buf = self
+                .fixed_buffers
+                .acquire_any()
+                .ok_or_else(|| anyhow!("registered RESP buffer pool is exhausted"))?;
+            write_buf.copy_from_slice(&command)?;
+            let (result, _) = self.stream.write_all(write_buf).await;
+            result?;
+        } else {
+            let (result, _) = self.stream.write_all(command).await;
+            result?;
+        }
 
-        let read_buf = vec![0u8; 4096];
-        let (res, read_buf) = self.stream.read(read_buf).await;
-        let n = res?;
+        let mut read_buf = self
+            .fixed_buffers
+            .acquire_any()
+            .ok_or_else(|| anyhow!("registered RESP buffer pool is exhausted"))?;
+        read_buf.clear();
+        let (result, read_buf) = self.stream.read(read_buf).await;
+        let n = result?;
 
         if n == 0 {
             return Err(anyhow!("Redis connection closed"));
@@ -32,6 +56,11 @@ impl RespClient {
 
         let response = String::from_utf8_lossy(&read_buf[..n]);
         parse_resp(&response)
+    }
+
+    #[cfg(test)]
+    fn uses_kernel_registered_buffers(&self) -> bool {
+        self.fixed_buffers.is_kernel_registered()
     }
 
     pub async fn set(&mut self, key: &str, value: &str) -> Result<String> {
@@ -79,5 +108,45 @@ fn parse_resp(input: &str) -> Result<String> {
         }
         '*' => Ok(input.trim_end_matches("\r\n").to_string()),
         _ => Ok(input.trim_end_matches("\r\n").to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    #[monoio::test_all]
+    async fn resp_client_uses_fixed_ops_only_on_the_io_uring_path() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 128];
+            let read = stream.read(&mut request).unwrap();
+            assert!(std::str::from_utf8(&request[..read])
+                .unwrap()
+                .contains("SET"));
+            stream.write_all(b"+OK\r\n").unwrap();
+        });
+
+        let before = monoio::buf::fixed_io_stats();
+        let mut client = RespClient::connect(&address.to_string()).await.unwrap();
+        let native = client.uses_kernel_registered_buffers();
+        assert_eq!(client.set("agent", "value").await.unwrap(), "OK");
+        let after = monoio::buf::fixed_io_stats();
+        if native {
+            assert!(after.fixed_writes > before.fixed_writes);
+            assert!(after.fixed_reads > before.fixed_reads);
+        } else {
+            assert_eq!(after.fixed_writes, before.fixed_writes);
+            assert_eq!(after.fixed_reads, before.fixed_reads);
+        }
+        drop(client);
+        server.join().unwrap();
     }
 }

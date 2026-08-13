@@ -12,6 +12,7 @@ use std::{
 };
 
 use mini_moka::unsync::Cache as HotCache;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -61,7 +62,7 @@ impl HotTierStats {
 }
 
 /// Input to a record-oriented episodic write.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecordInput {
     pub agent_id: String,
     pub content: String,
@@ -81,7 +82,7 @@ impl RecordInput {
 }
 
 /// One bounded-retention episodic record.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryRecord {
     pub id: RecordId,
     pub agent_id: String,
@@ -99,7 +100,7 @@ pub struct RetrievedRecord {
 }
 
 /// An MCP tool-call cache identity.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCallCacheKey {
     pub agent_id: String,
     pub tool_name: String,
@@ -135,6 +136,37 @@ pub enum CacheLookup {
         expires_at: OffsetDateTime,
     },
     Miss,
+}
+
+/// Stable, persistence-neutral representation of one authoritative record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredRecord {
+    pub record: MemoryRecord,
+    pub vector: Option<Vec<f32>>,
+}
+
+/// Stable, persistence-neutral representation of one authoritative cache item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredCacheEntry {
+    pub canonical_key: String,
+    pub result: Value,
+    pub expires_at: OffsetDateTime,
+}
+
+/// Complete authoritative native-memory state at one per-shard snapshot cut.
+///
+/// Derived indexes, hot-tier copies, and cache statistics are deliberately not
+/// serialized. `MemoryStore::from_image` validates and rebuilds those values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryStoreImage {
+    pub format_version: u16,
+    pub next_record_id: RecordId,
+    pub records: Vec<StoredRecord>,
+    pub cache: Vec<StoredCacheEntry>,
+}
+
+impl MemoryStoreImage {
+    pub const FORMAT_VERSION: u16 = 1;
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -219,6 +251,139 @@ impl MemoryStore {
 
     pub fn hot_tier_stats(&self) -> Option<HotTierStats> {
         self.hot_tier.as_ref().map(|tier| tier.stats)
+    }
+
+    /// Captures the authoritative state at `now`, omitting expired cache
+    /// entries and all rebuildable hot-tier state.
+    pub fn export_image_at(&self, now: OffsetDateTime) -> MemoryStoreImage {
+        MemoryStoreImage {
+            format_version: MemoryStoreImage::FORMAT_VERSION,
+            next_record_id: self.next_record_id,
+            records: self
+                .records
+                .values()
+                .cloned()
+                .map(|record| StoredRecord {
+                    vector: self.embeddings.get(&record.id).cloned(),
+                    record,
+                })
+                .collect(),
+            cache: self
+                .cache
+                .iter()
+                .filter(|(_, entry)| entry.expires_at > now)
+                .map(|(canonical_key, entry)| StoredCacheEntry {
+                    canonical_key: canonical_key.clone(),
+                    result: entry.result.clone(),
+                    expires_at: entry.expires_at,
+                })
+                .collect(),
+        }
+    }
+
+    /// Restores and validates an authoritative image, rebuilding every derived
+    /// index and starting the optional hot tier empty.
+    pub fn from_image(
+        config: MemoryStoreConfig,
+        image: MemoryStoreImage,
+        now: OffsetDateTime,
+    ) -> Result<Self, MemoryError> {
+        validate_config(&config)?;
+        if image.format_version != MemoryStoreImage::FORMAT_VERSION {
+            return Err(MemoryError::InvalidInput(
+                "unsupported memory image format version",
+            ));
+        }
+        if image.next_record_id == 0 {
+            return Err(MemoryError::InvalidInput("next_record_id must be positive"));
+        }
+
+        let mut store = Self::new(config)?;
+        store.next_record_id = image.next_record_id;
+        for stored in image.records {
+            let record = stored.record;
+            validate_non_empty(&record.agent_id, "agent_id must be non-empty")?;
+            validate_non_empty(&record.content, "content must be non-empty")?;
+            if record.id == 0 || record.id >= store.next_record_id {
+                return Err(MemoryError::InvalidInput(
+                    "snapshot record ID is outside the allocated range",
+                ));
+            }
+            if record.vector_indexed != stored.vector.is_some() {
+                return Err(MemoryError::InvalidInput(
+                    "snapshot vector_indexed flag does not match vector",
+                ));
+            }
+            if store.records.contains_key(&record.id) {
+                return Err(MemoryError::InvalidInput(
+                    "snapshot contains duplicate record IDs",
+                ));
+            }
+            if store
+                .agent_records
+                .get(&record.agent_id)
+                .is_some_and(|records| records.len() >= store.config.max_records)
+            {
+                return Err(MemoryError::CapacityExceeded {
+                    resource: "records per agent",
+                    limit: store.config.max_records,
+                });
+            }
+            if let Some(vector) = &stored.vector {
+                store.validate_vector_for_agent(&record.agent_id, vector)?;
+            }
+
+            store
+                .agent_records
+                .entry(record.agent_id.clone())
+                .or_default()
+                .push(record.id);
+            if let Some(vector) = stored.vector {
+                store
+                    .agent_dimensions
+                    .entry(record.agent_id.clone())
+                    .or_insert(vector.len());
+                store.embeddings.insert(record.id, vector);
+            }
+            store.records.insert(record.id, record);
+        }
+        for record_ids in store.agent_records.values_mut() {
+            record_ids.sort_unstable();
+        }
+
+        for entry in image.cache {
+            if entry.expires_at <= now {
+                continue;
+            }
+            if entry.canonical_key.is_empty() {
+                return Err(MemoryError::InvalidInput(
+                    "snapshot cache key must be non-empty",
+                ));
+            }
+            if !entry.result.is_object() {
+                return Err(MemoryError::InvalidInput("result must be a JSON object"));
+            }
+            if store.cache.contains_key(&entry.canonical_key) {
+                return Err(MemoryError::InvalidInput(
+                    "snapshot contains duplicate cache keys",
+                ));
+            }
+            if store.cache.len() >= store.config.max_cache_entries {
+                return Err(MemoryError::CapacityExceeded {
+                    resource: "tool-call cache entries",
+                    limit: store.config.max_cache_entries,
+                });
+            }
+            store.cache.insert(
+                entry.canonical_key,
+                CacheEntry {
+                    result: entry.result,
+                    expires_at: entry.expires_at,
+                },
+            );
+        }
+
+        Ok(store)
     }
 
     pub fn record(&mut self, input: RecordInput) -> Result<MemoryRecord, MemoryError> {
@@ -480,6 +645,12 @@ impl MemoryStore {
 
     pub fn cache_len(&self) -> usize {
         self.cache.len()
+    }
+
+    /// Next allocator value, exposed for persistence and shard-generation
+    /// fencing. It is not itself a record ID until a write succeeds.
+    pub fn next_record_id(&self) -> RecordId {
+        self.next_record_id
     }
 
     fn validate_vector_for_agent(&self, agent_id: &str, vector: &[f32]) -> Result<(), MemoryError> {
@@ -1064,6 +1235,82 @@ mod tests {
             Err(MemoryError::RecordIdExhausted)
         );
         assert_eq!(store.record_count(), 0);
+    }
+
+    #[test]
+    fn image_round_trip_rebuilds_indexes_and_omits_expired_cache_and_hot_state() {
+        let config = hot_config(4, 4);
+        let mut store = MemoryStore::new(config.clone()).unwrap();
+        let vector_record = store
+            .record_at(input("agent", "vector", Some(vec![1.0, 0.0])), instant(1))
+            .unwrap();
+        store
+            .record_at(input("agent", "plain", None), instant(2))
+            .unwrap();
+        store
+            .cache_put_at(
+                key(json!({"city": "active"})),
+                json!({"temperature": 20}),
+                Duration::from_secs(10),
+                instant(5),
+            )
+            .unwrap();
+        store
+            .cache_put_at(
+                key(json!({"city": "expired"})),
+                json!({"temperature": 10}),
+                Duration::from_secs(1),
+                instant(5),
+            )
+            .unwrap();
+        let _ = store.retrieve("agent", None, 2).unwrap();
+
+        let image = store.export_image_at(instant(7));
+        assert_eq!(image.records.len(), 2);
+        assert_eq!(image.cache.len(), 1);
+        let mut restored = MemoryStore::from_image(config, image.clone(), instant(7)).unwrap();
+
+        assert_eq!(restored.export_image_at(instant(7)), image);
+        assert_eq!(restored.hot_tier_stats(), Some(HotTierStats::default()));
+        assert_eq!(restored.indexed_record_count(), 1);
+        assert_eq!(
+            restored.retrieve("agent", Some(&[1.0, 0.0]), 2).unwrap()[0]
+                .record
+                .id,
+            vector_record.id
+        );
+        assert!(restored.record_delete("agent", vector_record.id).unwrap());
+        restored
+            .record_at(input("agent", "new dimension", Some(vec![1.0])), instant(8))
+            .unwrap();
+    }
+
+    #[test]
+    fn image_import_rejects_corrupt_derived_state_inputs() {
+        let config = config();
+        let mut store = MemoryStore::new(config.clone()).unwrap();
+        store
+            .record_at(input("agent", "one", Some(vec![1.0, 0.0])), instant(1))
+            .unwrap();
+        let image = store.export_image_at(instant(2));
+
+        let mut wrong_flag = image.clone();
+        wrong_flag.records[0].record.vector_indexed = false;
+        assert_eq!(
+            MemoryStore::from_image(config.clone(), wrong_flag, instant(2)).err(),
+            Some(MemoryError::InvalidInput(
+                "snapshot vector_indexed flag does not match vector"
+            ))
+        );
+
+        let mut duplicate = image;
+        duplicate.records.push(duplicate.records[0].clone());
+        assert_eq!(
+            MemoryStore::from_image(config, duplicate, instant(2)).err(),
+            Some(MemoryError::InvalidInput(
+                "snapshot contains duplicate record IDs"
+            ))
+        );
     }
 
     #[test]

@@ -1,0 +1,27 @@
+[package]
+name = "sqring-persist"
+version = "0.1.0"
+edition = "2021"
+description = "Per-shard WAL and snapshot persistence for SQRing native memory"
+license = "MIT"
+
+[features]
+default = ["fusion-runtime"]
+fusion-runtime = ["monoio/iouring", "monoio/legacy", "monoio/sync", "monoio/renameat"]
+io-uring-runtime = ["monoio/iouring", "monoio/sync", "monoio/renameat"]
+legacy-runtime = ["monoio/legacy", "monoio/sync"]
+
+[dependencies]
+crc32fast = "1.5"
+hdrhistogram = "7.5"
+monoio = { version = "0.2", default-features = false, features = ["macros"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sqring-memory = { path = "../sqring-memory" }
+thiserror = "2.0"
+time = { version = "0.3", features = ["serde"] }
+
+[dev-dependencies]
+libc = "0.2"
+proptest = "1.7"
+tempfile = "3.23"

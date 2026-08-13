@@ -11,9 +11,11 @@ use sqring_memory::{
     CacheLookup, CacheWrite, MemoryError, MemoryRecord, MemoryStore, MemoryStoreConfig, RecordId,
     RecordInput, RetrievedRecord, ToolCallCacheKey,
 };
+use sqring_persist::{PersistError, PersistentMemory};
 use std::{
     num::NonZeroUsize,
     panic::{catch_unwind, AssertUnwindSafe},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Condvar, Mutex,
@@ -158,6 +160,8 @@ pub enum ShardError {
     },
     #[error("timed out waiting for shard {shard:?} to reach generation {generation}")]
     GenerationTimeout { shard: ShardId, generation: u64 },
+    #[error("persistence failure on shard {shard:?}: {message}")]
+    Persistence { shard: ShardId, message: String },
 }
 
 /// Observable shard lifecycle state.
@@ -302,6 +306,29 @@ pub struct ShardedMemory {
 
 impl ShardedMemory {
     pub fn new(config: ShardConfig) -> Result<Self, ShardError> {
+        Self::new_with_persistence(config, None)
+    }
+
+    /// Starts the same thread-per-core executor with one durable WAL/snapshot
+    /// namespace per logical shard. Directory creation occurs before any
+    /// single-threaded runtime starts; all subsequent file I/O stays on the
+    /// owning Monoio runtime.
+    pub fn new_persistent(
+        config: ShardConfig,
+        directory: impl AsRef<Path>,
+    ) -> Result<Self, ShardError> {
+        let directory = directory.as_ref().to_path_buf();
+        std::fs::create_dir_all(&directory).map_err(|error| ShardError::Startup {
+            shard: ShardId(0),
+            message: format!("failed to create persistence directory: {error}"),
+        })?;
+        Self::new_with_persistence(config, Some(directory))
+    }
+
+    fn new_with_persistence(
+        config: ShardConfig,
+        persistence_directory: Option<PathBuf>,
+    ) -> Result<Self, ShardError> {
         let cores = core_affinity::get_core_ids().ok_or(ShardError::CoreEnumerationUnavailable)?;
         if config.shard_count.get() > cores.len() {
             return Err(ShardError::TooManyShards {
@@ -320,6 +347,7 @@ impl ShardedMemory {
             let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
             let worker_status = status.clone();
             let memory_config = config.memory.clone();
+            let shard_persistence = persistence_directory.clone();
             let worker = thread::Builder::new()
                 .name(format!("sqring-shard-{index}"))
                 .spawn(move || {
@@ -329,6 +357,7 @@ impl ShardedMemory {
                         receiver,
                         worker_status,
                         memory_config,
+                        shard_persistence,
                         startup_tx,
                     )
                 })
@@ -527,6 +556,33 @@ impl ShardedMemory {
         .await
     }
 
+    /// Publishes one atomic per-shard snapshot and returns its WAL cutoff.
+    pub async fn snapshot_shard(
+        &self,
+        shard: ShardId,
+        now: OffsetDateTime,
+    ) -> Result<u64, ShardError> {
+        let endpoint = self.endpoint(shard)?;
+        if !endpoint.status.ready.load(Ordering::SeqCst) {
+            return Err(ShardError::ShardUnavailable { shard });
+        }
+        let generation = endpoint.status.generation.load(Ordering::SeqCst);
+        let (reply_tx, reply_rx) = flume::bounded(1);
+        endpoint
+            .sender
+            .send_async(Command::Snapshot {
+                generation,
+                now,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| ShardError::ShardUnavailable { shard })?;
+        reply_rx
+            .recv_async()
+            .await
+            .unwrap_or(Err(ShardError::ShardPanicked { shard, generation }))
+    }
+
     async fn call<T: Send + 'static>(
         &self,
         agent_id: &str,
@@ -599,12 +655,38 @@ fn stop_started_workers(endpoints: &[ShardEndpoint], workers: &mut Vec<JoinHandl
     }
 }
 
+enum ShardStore {
+    Volatile(MemoryStore),
+    Persistent(PersistentMemory),
+}
+
+impl ShardStore {
+    fn memory_mut(&mut self) -> &mut MemoryStore {
+        match self {
+            Self::Volatile(store) => store,
+            Self::Persistent(store) => store.store_mut(),
+        }
+    }
+
+    fn is_persistent(&self) -> bool {
+        matches!(self, Self::Persistent(_))
+    }
+
+    fn next_record_id(&self) -> RecordId {
+        match self {
+            Self::Volatile(store) => store.next_record_id(),
+            Self::Persistent(store) => store.next_record_id(),
+        }
+    }
+}
+
 fn shard_thread(
-    _shard: ShardId,
+    shard: ShardId,
     core: core_affinity::CoreId,
     receiver: Receiver<Command>,
     status: Arc<ShardStatus>,
     config: MemoryStoreConfig,
+    persistence_directory: Option<PathBuf>,
     startup: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
     status
@@ -628,7 +710,22 @@ fn shard_thread(
                 continue;
             }
         };
-        let store = match MemoryStore::new(config.clone()) {
+        let store_result = match &persistence_directory {
+            Some(directory) => runtime.block_on(async {
+                PersistentMemory::recover(
+                    config.clone(),
+                    directory,
+                    u32::try_from(shard.0).expect("logical CPU count fits in u32"),
+                    OffsetDateTime::now_utc(),
+                )
+                .await
+                .map(ShardStore::Persistent)
+            }),
+            None => MemoryStore::new(config.clone())
+                .map(ShardStore::Volatile)
+                .map_err(PersistError::Memory),
+        };
+        let store = match store_result {
             Ok(store) => store,
             Err(error) => {
                 status.mark_restarting();
@@ -638,7 +735,15 @@ fn shard_thread(
                 return;
             }
         };
-        let record_id_offset = status.record_id_high_water.load(Ordering::SeqCst);
+        let record_id_offset = if store.is_persistent() {
+            let high_water = store.next_record_id().saturating_sub(1);
+            status
+                .record_id_high_water
+                .store(high_water, Ordering::SeqCst);
+            0
+        } else {
+            status.record_id_high_water.load(Ordering::SeqCst)
+        };
         status.publish_ready(generation);
         if generation == 1 {
             let _ = startup.send(Ok(()));
@@ -681,7 +786,7 @@ enum GenerationExit {
 async fn run_generation(
     receiver: Receiver<Command>,
     status: Arc<ShardStatus>,
-    mut store: MemoryStore,
+    mut store: ShardStore,
     generation: u64,
     record_id_offset: RecordId,
 ) -> GenerationExit {
@@ -700,7 +805,7 @@ async fn run_generation(
 
         // Deliberately do not catch dispatch panics here. They must unwind the
         // monoio runtime generation and reach the outer shard supervisor.
-        dispatch(&mut store, command, record_id_offset, &status);
+        dispatch(&mut store, command, record_id_offset, &status).await;
         status.processed.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -744,6 +849,11 @@ enum Command {
         key: ToolCallCacheKey,
         reply: Sender<Result<bool, ShardError>>,
     },
+    Snapshot {
+        generation: u64,
+        now: OffsetDateTime,
+        reply: Sender<Result<u64, ShardError>>,
+    },
     #[cfg(test)]
     RecordThenPanic {
         generation: u64,
@@ -764,7 +874,8 @@ impl Command {
             | Self::Retrieve { generation, .. }
             | Self::CachePut { generation, .. }
             | Self::CacheGet { generation, .. }
-            | Self::CacheDelete { generation, .. } => Some(*generation),
+            | Self::CacheDelete { generation, .. }
+            | Self::Snapshot { generation, .. } => Some(*generation),
             #[cfg(test)]
             Self::RecordThenPanic { generation, .. } => Some(*generation),
             Self::Shutdown => None,
@@ -785,6 +896,7 @@ impl Command {
             Self::CachePut { reply, .. } => drop(reply.send(Err(error()))),
             Self::CacheGet { reply, .. } => drop(reply.send(Err(error()))),
             Self::CacheDelete { reply, .. } => drop(reply.send(Err(error()))),
+            Self::Snapshot { reply, .. } => drop(reply.send(Err(error()))),
             #[cfg(test)]
             Self::RecordThenPanic { reply, .. } => drop(reply.send(Err(error()))),
             Self::Shutdown => {}
@@ -792,8 +904,8 @@ impl Command {
     }
 }
 
-fn dispatch(
-    store: &mut MemoryStore,
+async fn dispatch(
+    store: &mut ShardStore,
     command: Command,
     record_id_offset: RecordId,
     status: &ShardStatus,
@@ -805,8 +917,19 @@ fn dispatch(
             reply,
             ..
         } => {
-            let result =
-                record_with_reserved_public_id(store, input, created_at, record_id_offset, status);
+            let result = match store {
+                ShardStore::Volatile(store) => record_with_reserved_public_id(
+                    store,
+                    input,
+                    created_at,
+                    record_id_offset,
+                    status,
+                ),
+                ShardStore::Persistent(store) => {
+                    persistent_record_with_reserved_public_id(store, input, created_at, status)
+                        .await
+                }
+            };
             drop(reply.send(result.map_err(Into::into)));
         }
         Command::RecordDelete {
@@ -815,11 +938,21 @@ fn dispatch(
             reply,
             ..
         } => {
-            let result = match record_id.checked_sub(record_id_offset) {
-                Some(local_id) if local_id != 0 => store.record_delete(&agent_id, local_id),
-                _ => Ok(false),
+            let result = match store {
+                ShardStore::Volatile(store) => match record_id.checked_sub(record_id_offset) {
+                    Some(local_id) if local_id != 0 => {
+                        store.record_delete(&agent_id, local_id).map_err(Into::into)
+                    }
+                    _ => Ok(false),
+                },
+                ShardStore::Persistent(store) => persist_or_restart(
+                    status.shard,
+                    store
+                        .record_delete(agent_id, record_id, OffsetDateTime::now_utc())
+                        .await,
+                ),
             };
-            drop(reply.send(result.map_err(Into::into)));
+            drop(reply.send(result));
         }
         Command::Retrieve {
             agent_id,
@@ -829,6 +962,7 @@ fn dispatch(
             ..
         } => {
             let result = store
+                .memory_mut()
                 .retrieve(&agent_id, query_vector.as_deref(), limit)
                 .and_then(|records| {
                     records
@@ -845,18 +979,52 @@ fn dispatch(
             now,
             reply,
             ..
+        } => {
+            let result = match store {
+                ShardStore::Volatile(store) => store
+                    .cache_put_at(key, result, ttl, now)
+                    .map_err(Into::into),
+                ShardStore::Persistent(store) => persist_or_restart(
+                    status.shard,
+                    store.cache_put_at(key, result, ttl, now).await,
+                ),
+            };
+            drop(reply.send(result));
+        }
+        Command::CacheGet {
+            key, now, reply, ..
         } => drop(
             reply.send(
                 store
-                    .cache_put_at(key, result, ttl, now)
+                    .memory_mut()
+                    .cache_get_at(&key, now)
                     .map_err(Into::into),
             ),
         ),
-        Command::CacheGet {
-            key, now, reply, ..
-        } => drop(reply.send(store.cache_get_at(&key, now).map_err(Into::into))),
         Command::CacheDelete { key, reply, .. } => {
-            drop(reply.send(store.cache_delete(&key).map_err(Into::into)))
+            let result = match store {
+                ShardStore::Volatile(store) => store.cache_delete(&key).map_err(Into::into),
+                ShardStore::Persistent(store) => persist_or_restart(
+                    status.shard,
+                    store.cache_delete(key, OffsetDateTime::now_utc()).await,
+                ),
+            };
+            drop(reply.send(result));
+        }
+        Command::Snapshot { now, reply, .. } => {
+            let result = match store {
+                ShardStore::Volatile(_) => Err(ShardError::Persistence {
+                    shard: status.shard,
+                    message: "snapshot requested for a volatile shard".to_owned(),
+                }),
+                ShardStore::Persistent(store) => {
+                    let plan = store.begin_snapshot(now);
+                    let sequence = plan.sequence;
+                    persist_or_restart(status.shard, store.publish_snapshot(plan).await)
+                        .map(|()| sequence)
+                }
+            };
+            drop(reply.send(result));
         }
         #[cfg(test)]
         Command::RecordThenPanic {
@@ -867,9 +1035,20 @@ fn dispatch(
             release,
             reply: _,
         } => {
-            let record =
-                record_with_reserved_public_id(store, input, created_at, record_id_offset, status)
-                    .expect("the chaos mutation is valid");
+            let record = match store {
+                ShardStore::Volatile(store) => record_with_reserved_public_id(
+                    store,
+                    input,
+                    created_at,
+                    record_id_offset,
+                    status,
+                ),
+                ShardStore::Persistent(store) => {
+                    persistent_record_with_reserved_public_id(store, input, created_at, status)
+                        .await
+                }
+            }
+            .expect("the chaos mutation is valid");
             entered
                 .send(CrashObserved {
                     generation,
@@ -882,6 +1061,48 @@ fn dispatch(
             panic!("injected shard panic after mutation and before reply");
         }
         Command::Shutdown => unreachable!("shutdown is handled outside dispatch"),
+    }
+}
+
+async fn persistent_record_with_reserved_public_id(
+    store: &mut PersistentMemory,
+    input: RecordInput,
+    created_at: OffsetDateTime,
+    status: &ShardStatus,
+) -> Result<MemoryRecord, MemoryError> {
+    let previous = status.record_id_high_water.load(Ordering::SeqCst);
+    let reserved = previous
+        .checked_add(1)
+        .ok_or(MemoryError::RecordIdExhausted)?;
+    status
+        .record_id_high_water
+        .store(reserved, Ordering::SeqCst);
+
+    match store.record_at(input, created_at).await {
+        Ok(record) => {
+            debug_assert_eq!(record.id, reserved);
+            Ok(record)
+        }
+        Err(PersistError::Memory(error)) => {
+            // One worker owns this counter. Typed validation failures precede
+            // WAL append and can safely roll the speculative reservation back.
+            status
+                .record_id_high_water
+                .store(previous, Ordering::SeqCst);
+            Err(error)
+        }
+        Err(error) => panic!(
+            "persistent shard {:?} must restart after record failure: {error}",
+            status.shard
+        ),
+    }
+}
+
+fn persist_or_restart<T>(shard: ShardId, result: Result<T, PersistError>) -> Result<T, ShardError> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(PersistError::Memory(error)) => Err(ShardError::Memory(error)),
+        Err(error) => panic!("persistent shard {shard:?} must restart after I/O failure: {error}"),
     }
 }
 
@@ -950,6 +1171,7 @@ mod tests {
     use proptest::prelude::*;
     use serde_json::json;
     use sqring_memory::HotTierConfig;
+    use std::sync::atomic::AtomicUsize;
     use time::Duration as TimeDuration;
 
     const CHAOS_RUNS: usize = 100;
@@ -1470,6 +1692,81 @@ mod tests {
         })
         .unwrap();
         assert_eq!(pool.shard_count(), 1);
+    }
+
+    #[test]
+    fn persistent_snapshot_is_consistent_with_concurrent_shard_writes() {
+        const WRITES: usize = 100;
+        let directory = tempfile::tempdir().unwrap();
+        let sharded = ShardedMemory::new_persistent(
+            ShardConfig {
+                shard_count: NonZeroUsize::new(1).unwrap(),
+                queue_capacity: NonZeroUsize::new(128).unwrap(),
+                memory: MemoryStoreConfig {
+                    max_records: 128,
+                    max_cache_entries: 16,
+                    max_vector_dimensions: 4,
+                    max_retrieve_limit: 128,
+                    hot_tier: None,
+                },
+            },
+            directory.path(),
+        )
+        .unwrap();
+        let completed = Arc::new(AtomicUsize::new(0));
+        let writer_memory = sharded.clone();
+        let writer_completed = completed.clone();
+        let writer = thread::spawn(move || {
+            for index in 0..WRITES {
+                block_on(writer_memory.record_at(
+                    RecordInput {
+                        agent_id: "snapshot-agent".to_owned(),
+                        content: format!("record-{index}"),
+                        vector: Some(vec![index as f32, 1.0]),
+                        metadata: serde_json::json!({"index": index}),
+                    },
+                    OffsetDateTime::from_unix_timestamp(index as i64 + 1).unwrap(),
+                ))
+                .unwrap();
+                writer_completed.store(index + 1, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+
+        while completed.load(Ordering::SeqCst) < 5 {
+            thread::yield_now();
+        }
+        let cutoff = block_on(sharded.snapshot_shard(
+            ShardId(0),
+            OffsetDateTime::from_unix_timestamp(10_000).unwrap(),
+        ))
+        .unwrap();
+        let completed_at_snapshot = completed.load(Ordering::SeqCst);
+        assert!(completed_at_snapshot >= 5);
+        assert!(completed_at_snapshot < WRITES);
+        assert!(cutoff >= completed_at_snapshot as u64);
+        writer.join().unwrap();
+        drop(sharded);
+
+        let recovered = ShardedMemory::new_persistent(
+            ShardConfig {
+                shard_count: NonZeroUsize::new(1).unwrap(),
+                queue_capacity: NonZeroUsize::new(128).unwrap(),
+                memory: MemoryStoreConfig {
+                    max_records: 128,
+                    max_cache_entries: 16,
+                    max_vector_dimensions: 4,
+                    max_retrieve_limit: 128,
+                    hot_tier: None,
+                },
+            },
+            directory.path(),
+        )
+        .unwrap();
+        let records = block_on(recovered.retrieve("snapshot-agent", None, WRITES)).unwrap();
+        assert_eq!(records.len(), WRITES);
+        assert_eq!(records[0].record.content, "record-99");
+        assert_eq!(records[WRITES - 1].record.content, "record-0");
     }
 
     #[test]

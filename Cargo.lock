@@ -286,6 +286,9 @@ name = "deranged"
 version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cd812cc2bc1d69d4764bd80df88b4317eaef9e773c75226407d9bc0876b211c"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "displaydoc"
@@ -952,8 +955,6 @@ dependencies = [
 [[package]]
 name = "monoio"
 version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3bd0f8bcde87b1949f95338b547543fcab187bc7e7a5024247e359a5e828ba6a"
 dependencies = [
  "auto-const-array",
  "bytes",
@@ -1819,8 +1820,26 @@ version = "0.1.0"
 dependencies = [
  "mini-moka",
  "proptest",
+ "serde",
  "serde_json",
  "static_assertions",
+ "thiserror 2.0.20",
+ "time",
+]
+
+[[package]]
+name = "sqring-persist"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "hdrhistogram",
+ "libc",
+ "monoio",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sqring-memory",
+ "tempfile",
  "thiserror 2.0.20",
  "time",
 ]
@@ -1836,6 +1855,8 @@ dependencies = [
  "proptest",
  "serde_json",
  "sqring-memory",
+ "sqring-persist",
+ "tempfile",
  "thiserror 2.0.20",
  "time",
  "xxhash-rust",

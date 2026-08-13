@@ -125,16 +125,25 @@ fn http_session_lifecycle_survives_abrupt_sse_disconnect_and_honors_delete() {
 }
 
 #[test]
-fn stdio_skips_a_truncated_json_rpc_line_and_continues_to_the_next_line() {
+fn stdio_emits_parse_and_invalid_request_errors_then_continues() {
     let _guard = integration_test_lock();
     let responses = run_stdio_lines(
-        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}\n",
+        b"\xff\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"\n{\"jsonrpc\":\"2.0\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}\n",
     );
 
-    assert_eq!(responses.len(), 1, "the truncated line must be skipped");
-    assert_eq!(responses[0]["id"], 2);
+    assert_eq!(responses.len(), 4);
+    assert_eq!(responses[0]["id"], Value::Null);
+    assert_eq!(responses[0]["error"]["code"], -32700);
+    assert_eq!(responses[0]["error"]["message"], "Malformed JSON");
+    assert_eq!(responses[1]["id"], Value::Null);
+    assert_eq!(responses[1]["error"]["code"], -32700);
+    assert_eq!(responses[1]["error"]["message"], "Malformed JSON");
+    assert_eq!(responses[2]["id"], Value::Null);
+    assert_eq!(responses[2]["error"]["code"], -32600);
+    assert_eq!(responses[2]["error"]["message"], "Invalid JSON-RPC request");
+    assert_eq!(responses[3]["id"], 2);
     assert_eq!(
-        responses[0]
+        responses[3]
             .pointer("/result/protocolVersion")
             .and_then(Value::as_str),
         Some("2024-11-05")
@@ -142,43 +151,21 @@ fn stdio_skips_a_truncated_json_rpc_line_and_continues_to_the_next_line() {
 }
 
 #[test]
-fn idle_sse_connection_is_closed_after_the_bounded_lifetime() {
+fn http_uses_the_same_parse_and_invalid_request_error_codes() {
     let _guard = integration_test_lock();
     let server = start_http_server();
-    let initialize = block_on(http_post(&server.addr, INITIALIZE_HTTP, None)).unwrap();
-    let session_id = session_id(&initialize);
 
-    let (response, elapsed) = block_on(async {
-        let mut stream = TcpStream::connect(&server.addr).await.unwrap();
-        let request = format!(
-            "GET /mcp HTTP/1.1\r\nHost: {}\r\nAccept: text/event-stream\r\nMcp-Session-Id: {session_id}\r\nConnection: close\r\n\r\n",
-            server.addr
-        );
-        let started = Instant::now();
-        stream.write_all(request.as_bytes()).await.unwrap();
+    let malformed = block_on(http_post(&server.addr, "{", None)).unwrap();
+    assert_eq!(malformed.status, 400);
+    assert_eq!(json_error_code(&malformed), -32700);
+    assert_eq!(json_error_message(&malformed), "Malformed JSON");
 
-        let mut response = Vec::new();
-        stream.read_to_end(&mut response).await.unwrap();
-        (response, started.elapsed())
-    });
-
-    let response = parse_response(&response).unwrap();
-    assert_eq!(response.status, 200);
+    let invalid_request = block_on(http_post(&server.addr, r#"{"jsonrpc":"2.0"}"#, None)).unwrap();
+    assert_eq!(invalid_request.status, 400);
+    assert_eq!(json_error_code(&invalid_request), -32600);
     assert_eq!(
-        response.headers.get("content-type").map(String::as_str),
-        Some("text/event-stream")
-    );
-    assert!(response
-        .body
-        .windows(b": keepalive".len())
-        .any(|window| window == b": keepalive"));
-    assert!(
-        elapsed >= Duration::from_millis(200),
-        "server closed an idle SSE stream before its documented bounded lifetime: {elapsed:?}"
-    );
-    assert!(
-        elapsed < Duration::from_secs(2),
-        "server did not release the idle SSE connection within a bounded interval: {elapsed:?}"
+        json_error_message(&invalid_request),
+        "Invalid JSON-RPC request"
     );
 }
 
@@ -234,6 +221,47 @@ fn http_rejects_bad_origin_headers_bodies_and_json_rpc_without_crashing() {
 
     let still_serving = block_on(http_post(&server.addr, INITIALIZE_HTTP, None)).unwrap();
     assert_eq!(still_serving.status, 200);
+}
+
+#[test]
+fn idle_sse_connection_is_closed_after_the_bounded_lifetime() {
+    let _guard = integration_test_lock();
+    let server = start_http_server();
+    let initialize = block_on(http_post(&server.addr, INITIALIZE_HTTP, None)).unwrap();
+    let session_id = session_id(&initialize);
+
+    let (response, elapsed) = block_on(async {
+        let mut stream = TcpStream::connect(&server.addr).await.unwrap();
+        let request = format!(
+            "GET /mcp HTTP/1.1\r\nHost: {}\r\nAccept: text/event-stream\r\nMcp-Session-Id: {session_id}\r\nConnection: close\r\n\r\n",
+            server.addr
+        );
+        let started = Instant::now();
+        stream.write_all(request.as_bytes()).await.unwrap();
+
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        (response, started.elapsed())
+    });
+
+    let response = parse_response(&response).unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.headers.get("content-type").map(String::as_str),
+        Some("text/event-stream")
+    );
+    assert!(response
+        .body
+        .windows(b": keepalive".len())
+        .any(|window| window == b": keepalive"));
+    assert!(
+        elapsed >= Duration::from_millis(200),
+        "server closed an idle SSE stream before its documented bounded lifetime: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "server did not release the idle SSE connection within a bounded interval: {elapsed:?}"
+    );
 }
 
 #[test]
@@ -351,6 +379,11 @@ fn json_error_message(response: &RawResponse) -> String {
         .and_then(Value::as_str)
         .unwrap()
         .to_string()
+}
+
+fn json_error_code(response: &RawResponse) -> i64 {
+    let body: Value = serde_json::from_slice(&response.body).unwrap();
+    body.pointer("/error/code").and_then(Value::as_i64).unwrap()
 }
 
 async fn run_sweep(addr: &str, connections: usize) -> SweepResult {

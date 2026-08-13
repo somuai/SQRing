@@ -32,18 +32,21 @@ async fn main() {
 
 async fn run_stdio() {
     let stdin = io::stdin();
-    let handle = stdin.lock();
+    let mut handle = stdin.lock();
+    let mut line = Vec::new();
 
-    for line in handle.lines() {
-        match line {
-            Ok(line_str) => {
-                let trimmed = line_str.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-
-                if let Some(resp) = mcp::handle_request(trimmed).await {
-                    println!("{}", serde_json::to_string(&resp).unwrap());
+    loop {
+        line.clear();
+        match handle.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                let response = match std::str::from_utf8(&line) {
+                    Ok(line_str) if line_str.trim().is_empty() => None,
+                    Ok(line_str) => mcp::handle_request(line_str.trim()).await,
+                    Err(_) => Some(mcp::json_rpc_input_error(mcp::MALFORMED_JSON)),
+                };
+                if let Some(response) = response {
+                    println!("{}", serde_json::to_string(&response).unwrap());
                 }
             }
             Err(_) => break,

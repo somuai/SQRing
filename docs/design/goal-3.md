@@ -75,6 +75,14 @@ envelopes receive a finite `400` JSON-RPC error response. Notifications receive
 batch containing only notifications receives `202` and a batch containing
 requests receives a JSON response array.
 
+The stdio transport applies the same JSON-RPC input-error contract rather than
+silently dropping malformed lines: invalid JSON (including invalid UTF-8 line
+bytes) emits a JSON-RPC Parse Error with `id: null`, code `-32700`, and message
+`Malformed JSON`; a syntactically valid but structurally invalid JSON-RPC
+envelope emits Invalid Request with `id: null`, code `-32600`, and message
+`Invalid JSON-RPC request`. The line loop continues after either response, so a
+client can distinguish rejection from a lost or still-processing request.
+
 ## Alternatives rejected
 
 - **Tokio + Axum/Tower + rmcp Streamable HTTP service:** rejected because it
@@ -101,11 +109,12 @@ and HTTP; HTTP session creation, SSE disconnect, and DELETE; invalid origin,
 headers, body, JSON, and JSON-RPC envelopes; property-based fuzz tests of both
 the stdio line parser and HTTP body parser; and release of the SSE lease after
 an idle stream's bounded lifetime. Each parser corpus contains arbitrary bytes
-and single-byte corruptions of a near-valid JSON-RPC envelope, and accepts only
-a parsed value or a finite clean parse error. The load sweep issues actual initialized HTTP sessions at
-N = 10, 100, 1000, then increasing ceiling candidates, recording elapsed time,
-success/error counts, and p50/p95/p99 client-observed latency. The resulting
-degradation point is recorded only after the live run.
+and single-byte corruptions of a near-valid JSON-RPC envelope. Each of the four
+property cases runs 512 generated inputs and accepts only a parsed value or a
+finite clean parse error. The load sweep issues actual initialized HTTP
+sessions at N = 10, 100, 1000, then increasing ceiling candidates, recording
+elapsed time, success/error counts, and p50/p95/p99 client-observed latency.
+The resulting degradation point is recorded only after the live run.
 
 ## Measured live sweep
 

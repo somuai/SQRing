@@ -6,14 +6,23 @@ use serde_json::{json, Value};
 /// newer protocol revision in `crate::http` because it did not exist in this
 /// revision.
 pub const STDIO_PROTOCOL_VERSION: &str = "2024-11-05";
+pub(crate) const MALFORMED_JSON: &str = "Malformed JSON";
+pub(crate) const INVALID_JSON_RPC_REQUEST: &str = "Invalid JSON-RPC request";
 
 pub async fn handle_request(req_str: &str) -> Option<Value> {
     handle_request_with_protocol(req_str, STDIO_PROTOCOL_VERSION).await
 }
 
 pub async fn handle_request_with_protocol(req_str: &str, protocol_version: &str) -> Option<Value> {
-    let req = parse_stdio_line(req_str).ok()?;
+    let req = match parse_stdio_line(req_str) {
+        Ok(req) => req,
+        Err(error) => return Some(json_rpc_input_error(error)),
+    };
 
+    handle_parsed_request(req, protocol_version).await
+}
+
+async fn handle_parsed_request(req: Value, protocol_version: &str) -> Option<Value> {
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(|m| m.as_str())?;
 
@@ -144,12 +153,44 @@ pub async fn handle_request_with_protocol(req_str: &str, protocol_version: &str)
 
 /// Parses one UTF-8 line supplied by the stdio transport.
 ///
-/// Line framing and dispatch behavior deliberately remain in `main.rs` so
-/// malformed input continues to be skipped without writing non-MCP output to
-/// stdout. Keeping lexical parsing here gives the stdio path a direct fuzzing
-/// seam without invoking tools or a Redis connection.
+/// Line framing and dispatch behavior deliberately remain in `main.rs`.
+/// Keeping validation here gives the stdio path a direct fuzzing seam without
+/// invoking tools or a Redis connection.
 pub(crate) fn parse_stdio_line(line: &str) -> Result<Value, &'static str> {
-    serde_json::from_str(line).map_err(|_| "Malformed JSON")
+    let message: Value = serde_json::from_str(line).map_err(|_| MALFORMED_JSON)?;
+    if is_valid_json_rpc_message(&message) {
+        Ok(message)
+    } else {
+        Err(INVALID_JSON_RPC_REQUEST)
+    }
+}
+
+/// Creates the JSON-RPC error response that a transport can send when it
+/// cannot dispatch a client input. Both stdio and HTTP use `id: null` because
+/// a malformed or structurally invalid envelope has no trustworthy request ID.
+pub(crate) fn json_rpc_input_error(error: &'static str) -> Value {
+    let code = match error {
+        MALFORMED_JSON => -32700,
+        INVALID_JSON_RPC_REQUEST => -32600,
+        _ => -32600,
+    };
+    json!({
+        "jsonrpc": "2.0",
+        "id": Value::Null,
+        "error": {
+            "code": code,
+            "message": error,
+        }
+    })
+}
+
+pub(crate) fn is_valid_json_rpc_message(message: &Value) -> bool {
+    if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return false;
+    }
+    message.get("method").and_then(Value::as_str).is_some()
+        || (message.get("id").is_some()
+            && (message.get("result").is_some() ^ message.get("error").is_some()))
 }
 
 async fn execute_tool(name: &str, args: &Value) -> Result<String, String> {
@@ -229,7 +270,7 @@ async fn execute_tool(name: &str, args: &Value) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_stdio_line;
+    use super::{parse_stdio_line, INVALID_JSON_RPC_REQUEST, MALFORMED_JSON};
     use proptest::prelude::*;
 
     const NEAR_VALID_REQUEST: &[u8] =
@@ -253,7 +294,7 @@ mod tests {
                 .and_then(parse_stdio_line);
             prop_assert!(matches!(
                 result,
-                Ok(_) | Err("Invalid UTF-8") | Err("Malformed JSON")
+                Ok(_) | Err("Invalid UTF-8") | Err(MALFORMED_JSON) | Err(INVALID_JSON_RPC_REQUEST)
             ));
         }
 
@@ -268,8 +309,17 @@ mod tests {
                 .and_then(parse_stdio_line);
             prop_assert!(matches!(
                 result,
-                Ok(_) | Err("Invalid UTF-8") | Err("Malformed JSON")
+                Ok(_) | Err("Invalid UTF-8") | Err(MALFORMED_JSON) | Err(INVALID_JSON_RPC_REQUEST)
             ));
         }
+    }
+
+    #[test]
+    fn stdio_parser_distinguishes_parse_and_invalid_request_errors() {
+        assert_eq!(parse_stdio_line("{"), Err(MALFORMED_JSON));
+        assert_eq!(
+            parse_stdio_line(r#"{"jsonrpc":"2.0"}"#),
+            Err(INVALID_JSON_RPC_REQUEST)
+        );
     }
 }

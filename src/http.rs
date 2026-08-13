@@ -368,25 +368,16 @@ fn uses_http_protocol_version(message: &Value) -> bool {
 /// dispatcher. This function is deliberately synchronous so random byte input
 /// can be property-tested without entering an async runtime.
 pub(crate) fn parse_json_rpc(body: &[u8]) -> Result<Value, &'static str> {
-    let message: Value = serde_json::from_slice(body).map_err(|_| "Malformed JSON")?;
+    let message: Value = serde_json::from_slice(body).map_err(|_| mcp::MALFORMED_JSON)?;
     match &message {
-        Value::Object(_) if is_valid_json_rpc_message(&message) => Ok(message),
+        Value::Object(_) if mcp::is_valid_json_rpc_message(&message) => Ok(message),
         Value::Array(messages)
-            if !messages.is_empty() && messages.iter().all(is_valid_json_rpc_message) =>
+            if !messages.is_empty() && messages.iter().all(mcp::is_valid_json_rpc_message) =>
         {
             Ok(message)
         }
-        _ => Err("Invalid JSON-RPC request"),
+        _ => Err(mcp::INVALID_JSON_RPC_REQUEST),
     }
-}
-
-fn is_valid_json_rpc_message(message: &Value) -> bool {
-    if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return false;
-    }
-    message.get("method").and_then(Value::as_str).is_some()
-        || (message.get("id").is_some()
-            && (message.get("result").is_some() || message.get("error").is_some()))
 }
 
 async fn dispatch_json_rpc(message: Value) -> (DispatchResult, Value) {
@@ -453,15 +444,8 @@ fn json_response(body: Value) -> HttpResponse {
 }
 
 fn json_rpc_error_response(status: StatusCode, message: &'static str) -> HttpResponse {
-    let body = json!({
-        "jsonrpc": "2.0",
-        "id": Value::Null,
-        "error": {
-            "code": -32600,
-            "message": message,
-        }
-    });
-    let serialized = serde_json::to_vec(&body).expect("JSON values serialize");
+    let serialized =
+        serde_json::to_vec(&mcp::json_rpc_input_error(message)).expect("JSON values serialize");
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
@@ -528,7 +512,7 @@ mod tests {
             let result = parse_json_rpc(&bytes);
             prop_assert!(matches!(
                 result,
-                Ok(_) | Err("Malformed JSON") | Err("Invalid JSON-RPC request")
+                Ok(_) | Err(mcp::MALFORMED_JSON) | Err(mcp::INVALID_JSON_RPC_REQUEST)
             ));
         }
 
@@ -541,7 +525,7 @@ mod tests {
             let result = parse_json_rpc(&bytes);
             prop_assert!(matches!(
                 result,
-                Ok(_) | Err("Malformed JSON") | Err("Invalid JSON-RPC request")
+                Ok(_) | Err(mcp::MALFORMED_JSON) | Err(mcp::INVALID_JSON_RPC_REQUEST)
             ));
         }
     }
@@ -550,10 +534,10 @@ mod tests {
     fn json_rpc_parser_rejects_structurally_invalid_messages() {
         assert_eq!(
             parse_json_rpc(br#"{"jsonrpc":"2.0"}"#),
-            Err("Invalid JSON-RPC request")
+            Err(mcp::INVALID_JSON_RPC_REQUEST)
         );
-        assert_eq!(parse_json_rpc(br#"[]"#), Err("Invalid JSON-RPC request"));
-        assert_eq!(parse_json_rpc(b"not-json"), Err("Malformed JSON"));
+        assert_eq!(parse_json_rpc(br#"[]"#), Err(mcp::INVALID_JSON_RPC_REQUEST));
+        assert_eq!(parse_json_rpc(b"not-json"), Err(mcp::MALFORMED_JSON));
     }
 
     #[monoio::test_all(enable_timer = true)]

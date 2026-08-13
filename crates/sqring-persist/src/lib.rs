@@ -1085,7 +1085,9 @@ mod tests {
         }
     }
 
-    #[monoio::test_all]
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
     async fn replay_restores_records_embeddings_deletes_and_cache() {
         let directory = tempfile::tempdir().unwrap();
         let mut persistent = PersistentMemory::recover(config(), directory.path(), 7, instant(10))
@@ -1150,7 +1152,9 @@ mod tests {
         assert_eq!(recovered.last_sequence(), 8);
     }
 
-    #[monoio::test_all]
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
     async fn oversized_wal_operation_is_rejected_before_append_or_mutation() {
         let directory = tempfile::tempdir().unwrap();
         let mut persistent = PersistentMemory::recover(config(), directory.path(), 17, instant(10))
@@ -1169,7 +1173,9 @@ mod tests {
         assert_eq!(persistent.next_record_id(), 1);
     }
 
-    #[monoio::test_all]
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
     async fn oversized_persistent_file_is_rejected_before_body_allocation() {
         let directory = tempfile::tempdir().unwrap();
         let path = wal_path(directory.path(), 18);
@@ -1183,7 +1189,9 @@ mod tests {
         ));
     }
 
-    #[monoio::test_all]
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
     async fn wal_fixed_buffer_status_and_counters_match_the_selected_driver() {
         let directory = tempfile::tempdir().unwrap();
         let before = monoio::buf::fixed_io_stats();
@@ -1208,7 +1216,9 @@ mod tests {
         }
     }
 
-    #[monoio::test_all]
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
     async fn snapshot_cut_is_consistent_while_later_writes_retain_wal_suffix() {
         let directory = tempfile::tempdir().unwrap();
         let mut persistent = PersistentMemory::recover(config(), directory.path(), 9, instant(10))
@@ -1281,7 +1291,9 @@ mod tests {
         );
     }
 
-    #[monoio::test_all]
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
     async fn automatic_checkpoint_bounds_the_prefix_before_the_next_mutation() {
         let directory = tempfile::tempdir().unwrap();
         let mut persistent = PersistentMemory::recover(config(), directory.path(), 19, instant(10))
@@ -1330,7 +1342,9 @@ mod tests {
         assert_eq!(recovered.last_sequence(), 2);
     }
 
-    #[monoio::test_all]
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
     async fn snapshot_publication_rejects_stale_and_previous_instance_plans() {
         let directory = tempfile::tempdir().unwrap();
         let mut persistent = PersistentMemory::recover(config(), directory.path(), 13, instant(10))

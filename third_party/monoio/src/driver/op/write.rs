@@ -16,8 +16,10 @@ use super::{super::shared_fd::SharedFd, Op, OpAble};
 use crate::driver::ready::Direction;
 use crate::{
     buf::{IoBuf, IoVecBuf},
-    syscall_u32, BufResult,
+    BufResult,
 };
+#[cfg(all(unix, any(feature = "legacy", feature = "poll-io")))]
+use crate::syscall_u32;
 
 pub(crate) struct Write<T> {
     /// Holds a strong ref to the FD, preventing the file from being closed

@@ -28,6 +28,11 @@ point. A mutation is handled in this order:
 4. apply the same operation to `MemoryStore`;
 5. return the result.
 
+For direct `PersistentMemory` callers, an I/O error returned by WAL append or
+`sync_data` is an outcome-unknown result: the caller must reopen and recover
+before issuing another mutation. The sharded production path does this
+automatically by fencing and restarting that shard before accepting more work.
+
 A WAL frame contains a magic value, format version, shard ID, sequence number,
 bounded payload length, operation payload, and CRC32C. Recovery accepts the
 maximal complete, checksum-valid prefix. A torn or bad final frame is truncated;
@@ -132,8 +137,7 @@ the restricted-op policy to this exact inventory.
   cross-instance plans, and deterministically force automatic checkpointing.
 - A helper process runs two independent shard runtimes with vector/plain
   records, per-agent retention eviction, record deletion, and cache put/delete.
-  A
-  controller uses one declared seed and 50 predeclared kill delays per forced
+  A controller uses one declared seed and 50 predeclared kill delays per forced
   backend, sends `SIGKILL` to the exact PID, verifies signal 9, independently
   parses magic/version/shard/sequence/length/CRC32C, replays into a reference
   `MemoryStore`, and compares the complete recovered image. Startup, kill, and

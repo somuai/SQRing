@@ -1,0 +1,26 @@
+[package]
+name = "sqring-shard"
+version = "0.1.0"
+edition = "2021"
+description = "Thread-per-core sharding and supervision for SQRing native memory"
+license = "MIT"
+
+[features]
+default = ["fusion-runtime"]
+fusion-runtime = ["monoio/iouring", "monoio/legacy", "monoio/sync"]
+io-uring-runtime = ["monoio/iouring", "monoio/sync"]
+legacy-runtime = ["monoio/legacy", "monoio/sync"]
+
+[dependencies]
+core_affinity = "0.8.3"
+flume = "0.11.1"
+monoio = { version = "0.2", default-features = false }
+serde_json = "1.0"
+sqring-memory = { path = "../sqring-memory" }
+thiserror = "2.0"
+time = "0.3"
+xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
+
+[dev-dependencies]
+futures-lite = "2.6"
+proptest = "1.7"

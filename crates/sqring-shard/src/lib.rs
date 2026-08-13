@@ -1,0 +1,1499 @@
+//! Thread-per-core ownership, routing, and supervision for native agent memory.
+//!
+//! Every [`MemoryStore`] is constructed and retained on one shard thread,
+//! with CPU affinity applied when the host permits it. The public handle moves
+//! only owned commands and results between threads, preserving the reference
+//! store's single-owner contract.
+
+use flume::{Receiver, Sender};
+use serde_json::Value;
+use sqring_memory::{
+    CacheLookup, CacheWrite, MemoryError, MemoryRecord, MemoryStore, MemoryStoreConfig, RecordId,
+    RecordInput, RetrievedRecord, ToolCallCacheKey,
+};
+use std::{
+    num::NonZeroUsize,
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Condvar, Mutex,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use thiserror::Error;
+use time::OffsetDateTime;
+use xxhash_rust::xxh3::xxh3_64_with_seed;
+
+const ROUTING_SEED: u64 = 0x5351_5269_6e67_0004;
+const MAX_RUNTIME_RESTARTS: u64 = 100;
+const RUNTIME_REBUILD_RETRY_DELAY: Duration = Duration::from_millis(10);
+
+#[cfg(all(feature = "io-uring-runtime", feature = "legacy-runtime"))]
+compile_error!("io-uring-runtime and legacy-runtime are mutually exclusive test modes");
+#[cfg(feature = "io-uring-runtime")]
+type ShardDriver = monoio::IoUringDriver;
+#[cfg(all(not(feature = "io-uring-runtime"), feature = "legacy-runtime"))]
+type ShardDriver = monoio::LegacyDriver;
+#[cfg(all(
+    not(feature = "io-uring-runtime"),
+    not(feature = "legacy-runtime"),
+    feature = "fusion-runtime"
+))]
+type ShardDriver = monoio::FusionDriver;
+#[cfg(not(any(
+    feature = "io-uring-runtime",
+    feature = "legacy-runtime",
+    feature = "fusion-runtime"
+)))]
+compile_error!("one shard runtime feature must be enabled");
+
+/// An immutable logical shard identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ShardId(pub usize);
+
+/// Configuration for the sharded native-memory layer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShardConfig {
+    pub shard_count: NonZeroUsize,
+    pub queue_capacity: NonZeroUsize,
+    pub memory: MemoryStoreConfig,
+}
+
+impl ShardConfig {
+    pub fn for_available_cores(
+        queue_capacity: NonZeroUsize,
+        memory: MemoryStoreConfig,
+    ) -> Result<Self, ShardError> {
+        let count = core_affinity::get_core_ids()
+            .map(|cores| cores.len())
+            .filter(|count| *count != 0)
+            .ok_or(ShardError::CoreEnumerationUnavailable)?;
+        Ok(Self {
+            shard_count: NonZeroUsize::new(count).expect("a checked core count is nonzero"),
+            queue_capacity,
+            memory,
+        })
+    }
+}
+
+/// Stable rendezvous consistent hashing for agent ownership.
+#[derive(Debug, Clone)]
+pub struct Router {
+    shard_count: NonZeroUsize,
+}
+
+impl Router {
+    pub fn new(shard_count: NonZeroUsize) -> Self {
+        Self { shard_count }
+    }
+
+    pub fn shard_count(&self) -> usize {
+        self.shard_count.get()
+    }
+
+    pub fn shard_for_agent(&self, agent_id: &str) -> ShardId {
+        let mut best = ShardId(0);
+        let mut best_score = rendezvous_score(agent_id, best);
+        for index in 1..self.shard_count.get() {
+            let candidate = ShardId(index);
+            let score = rendezvous_score(agent_id, candidate);
+            if score > best_score {
+                best = candidate;
+                best_score = score;
+            }
+        }
+        best
+    }
+
+    pub fn shard_for_agents<'a>(
+        &self,
+        agent_ids: impl IntoIterator<Item = &'a str>,
+    ) -> Result<ShardId, ShardError> {
+        let mut agent_ids = agent_ids.into_iter();
+        let first = agent_ids.next().ok_or(ShardError::InvalidRoutingInput(
+            "at least one agent_id is required",
+        ))?;
+        let shard = self.shard_for_agent(first);
+        if agent_ids.any(|agent_id| self.shard_for_agent(agent_id) != shard) {
+            return Err(ShardError::CrossShardUnsupported);
+        }
+        Ok(shard)
+    }
+}
+
+fn rendezvous_score(agent_id: &str, shard: ShardId) -> u64 {
+    let shard_seed = ROUTING_SEED
+        ^ (shard.0 as u64)
+            .wrapping_add(0x9e37_79b9_7f4a_7c15)
+            .wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    xxh3_64_with_seed(agent_id.as_bytes(), shard_seed)
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ShardError {
+    #[error(transparent)]
+    Memory(#[from] MemoryError),
+    #[error("cross-shard atomic operation is unsupported")]
+    CrossShardUnsupported,
+    #[error("invalid routing input: {0}")]
+    InvalidRoutingInput(&'static str),
+    #[error("logical CPU enumeration is unavailable")]
+    CoreEnumerationUnavailable,
+    #[error("requested {requested} shards, but only {available} logical cores are available")]
+    TooManyShards { requested: usize, available: usize },
+    #[error("failed to start shard {shard:?}: {message}")]
+    Startup { shard: ShardId, message: String },
+    #[error("shard {shard:?} is unavailable")]
+    ShardUnavailable { shard: ShardId },
+    #[error("shard {shard:?} panicked while processing generation {generation}")]
+    ShardPanicked { shard: ShardId, generation: u64 },
+    #[error(
+        "shard {shard:?} restarted: request generation {submitted}, current generation {current}"
+    )]
+    ShardRestarted {
+        shard: ShardId,
+        submitted: u64,
+        current: u64,
+    },
+    #[error("timed out waiting for shard {shard:?} to reach generation {generation}")]
+    GenerationTimeout { shard: ShardId, generation: u64 },
+}
+
+/// Observable shard lifecycle state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShardSnapshot {
+    pub shard: ShardId,
+    pub generation: u64,
+    pub restarts: u64,
+    pub processed: u64,
+    pub ready: bool,
+    pub affinity_pinned: bool,
+}
+
+struct Lifecycle {
+    generation: u64,
+    ready: bool,
+}
+
+struct ShardStatus {
+    shard: ShardId,
+    generation: AtomicU64,
+    restarts: AtomicU64,
+    processed: AtomicU64,
+    ready: AtomicBool,
+    affinity_pinned: AtomicBool,
+    shutting_down: AtomicBool,
+    record_id_high_water: AtomicU64,
+    lifecycle: Mutex<Lifecycle>,
+    changed: Condvar,
+}
+
+impl ShardStatus {
+    fn new(shard: ShardId) -> Self {
+        Self {
+            shard,
+            generation: AtomicU64::new(1),
+            restarts: AtomicU64::new(0),
+            processed: AtomicU64::new(0),
+            ready: AtomicBool::new(false),
+            affinity_pinned: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
+            record_id_high_water: AtomicU64::new(0),
+            lifecycle: Mutex::new(Lifecycle {
+                generation: 1,
+                ready: false,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn mark_restarting(&self) {
+        self.ready.store(false, Ordering::SeqCst);
+        let mut lifecycle = self
+            .lifecycle
+            .lock()
+            .expect("lifecycle lock is not poisoned");
+        lifecycle.ready = false;
+        self.changed.notify_all();
+    }
+
+    fn publish_ready(&self, generation: u64) {
+        let mut lifecycle = self
+            .lifecycle
+            .lock()
+            .expect("lifecycle lock is not poisoned");
+        lifecycle.generation = generation;
+        lifecycle.ready = true;
+        self.generation.store(generation, Ordering::SeqCst);
+        self.ready.store(true, Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+
+    fn snapshot(&self) -> ShardSnapshot {
+        ShardSnapshot {
+            shard: self.shard,
+            generation: self.generation.load(Ordering::SeqCst),
+            restarts: self.restarts.load(Ordering::SeqCst),
+            processed: self.processed.load(Ordering::Relaxed),
+            ready: self.ready.load(Ordering::SeqCst),
+            affinity_pinned: self.affinity_pinned.load(Ordering::SeqCst),
+        }
+    }
+
+    fn wait_for_generation(&self, generation: u64, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut lifecycle = self
+            .lifecycle
+            .lock()
+            .expect("lifecycle lock is not poisoned");
+        loop {
+            if lifecycle.ready && lifecycle.generation >= generation {
+                return true;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (next, result) = self
+                .changed
+                .wait_timeout(lifecycle, remaining)
+                .expect("lifecycle lock is not poisoned");
+            lifecycle = next;
+            if result.timed_out() && !(lifecycle.ready && lifecycle.generation >= generation) {
+                return false;
+            }
+        }
+    }
+}
+
+struct ShardEndpoint {
+    shard: ShardId,
+    sender: Sender<Command>,
+    status: Arc<ShardStatus>,
+}
+
+struct Inner {
+    router: Router,
+    endpoints: Vec<ShardEndpoint>,
+    workers: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        for endpoint in &self.endpoints {
+            endpoint.status.shutting_down.store(true, Ordering::SeqCst);
+            let _ = endpoint.sender.send(Command::Shutdown);
+        }
+        let workers = self
+            .workers
+            .get_mut()
+            .expect("worker join lock is not poisoned");
+        for worker in workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+/// Cloneable asynchronous routing facade for the core-owned stores.
+#[derive(Clone)]
+pub struct ShardedMemory {
+    inner: Arc<Inner>,
+}
+
+impl ShardedMemory {
+    pub fn new(config: ShardConfig) -> Result<Self, ShardError> {
+        let cores = core_affinity::get_core_ids().ok_or(ShardError::CoreEnumerationUnavailable)?;
+        if config.shard_count.get() > cores.len() {
+            return Err(ShardError::TooManyShards {
+                requested: config.shard_count.get(),
+                available: cores.len(),
+            });
+        }
+
+        let mut endpoints = Vec::with_capacity(config.shard_count.get());
+        let mut workers = Vec::with_capacity(config.shard_count.get());
+
+        for (index, core) in cores.into_iter().take(config.shard_count.get()).enumerate() {
+            let shard = ShardId(index);
+            let status = Arc::new(ShardStatus::new(shard));
+            let (sender, receiver) = flume::bounded(config.queue_capacity.get());
+            let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
+            let worker_status = status.clone();
+            let memory_config = config.memory.clone();
+            let worker = thread::Builder::new()
+                .name(format!("sqring-shard-{index}"))
+                .spawn(move || {
+                    shard_thread(
+                        shard,
+                        core,
+                        receiver,
+                        worker_status,
+                        memory_config,
+                        startup_tx,
+                    )
+                })
+                .map_err(|error| ShardError::Startup {
+                    shard,
+                    message: error.to_string(),
+                })?;
+
+            match startup_rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(Ok(())) => {
+                    endpoints.push(ShardEndpoint {
+                        shard,
+                        sender,
+                        status,
+                    });
+                    workers.push(worker);
+                }
+                Ok(Err(message)) => {
+                    drop(sender);
+                    let _ = worker.join();
+                    stop_started_workers(&endpoints, &mut workers);
+                    return Err(ShardError::Startup { shard, message });
+                }
+                Err(error) => {
+                    drop(sender);
+                    let _ = worker.join();
+                    stop_started_workers(&endpoints, &mut workers);
+                    return Err(ShardError::Startup {
+                        shard,
+                        message: error.to_string(),
+                    });
+                }
+            }
+        }
+
+        Ok(Self {
+            inner: Arc::new(Inner {
+                router: Router::new(config.shard_count),
+                endpoints,
+                workers: Mutex::new(workers),
+            }),
+        })
+    }
+
+    pub fn for_available_cores(
+        queue_capacity: NonZeroUsize,
+        memory: MemoryStoreConfig,
+    ) -> Result<Self, ShardError> {
+        Self::new(ShardConfig::for_available_cores(queue_capacity, memory)?)
+    }
+
+    pub fn shard_count(&self) -> usize {
+        self.inner.router.shard_count()
+    }
+
+    pub fn shard_for_agent(&self, agent_id: &str) -> ShardId {
+        self.inner.router.shard_for_agent(agent_id)
+    }
+
+    pub fn shard_for_agents<'a>(
+        &self,
+        agent_ids: impl IntoIterator<Item = &'a str>,
+    ) -> Result<ShardId, ShardError> {
+        self.inner.router.shard_for_agents(agent_ids)
+    }
+
+    pub fn snapshot(&self, shard: ShardId) -> Result<ShardSnapshot, ShardError> {
+        self.endpoint(shard)
+            .map(|endpoint| endpoint.status.snapshot())
+    }
+
+    /// Blocks until a ready shard reaches `generation`.
+    /// Do not call this watchdog helper on a single-threaded async executor.
+    pub fn wait_for_generation_blocking(
+        &self,
+        shard: ShardId,
+        generation: u64,
+        timeout: Duration,
+    ) -> Result<ShardSnapshot, ShardError> {
+        let endpoint = self.endpoint(shard)?;
+        if !endpoint.status.wait_for_generation(generation, timeout) {
+            return Err(ShardError::GenerationTimeout { shard, generation });
+        }
+        Ok(endpoint.status.snapshot())
+    }
+
+    pub async fn record(&self, input: RecordInput) -> Result<MemoryRecord, ShardError> {
+        self.record_at(input, OffsetDateTime::now_utc()).await
+    }
+
+    pub async fn record_at(
+        &self,
+        input: RecordInput,
+        created_at: OffsetDateTime,
+    ) -> Result<MemoryRecord, ShardError> {
+        let agent_id = input.agent_id.clone();
+        self.call(&agent_id, move |generation, reply| Command::Record {
+            generation,
+            input,
+            created_at,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn record_delete(
+        &self,
+        agent_id: &str,
+        record_id: RecordId,
+    ) -> Result<bool, ShardError> {
+        let owned_agent_id = agent_id.to_owned();
+        self.call(agent_id, move |generation, reply| Command::RecordDelete {
+            generation,
+            agent_id: owned_agent_id,
+            record_id,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn retrieve(
+        &self,
+        agent_id: &str,
+        query_vector: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<Vec<RetrievedRecord>, ShardError> {
+        let owned_agent_id = agent_id.to_owned();
+        let query_vector = query_vector.map(<[f32]>::to_vec);
+        self.call(agent_id, move |generation, reply| Command::Retrieve {
+            generation,
+            agent_id: owned_agent_id,
+            query_vector,
+            limit,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn cache_put(
+        &self,
+        key: ToolCallCacheKey,
+        result: Value,
+        ttl: Duration,
+    ) -> Result<CacheWrite, ShardError> {
+        self.cache_put_at(key, result, ttl, OffsetDateTime::now_utc())
+            .await
+    }
+
+    pub async fn cache_put_at(
+        &self,
+        key: ToolCallCacheKey,
+        result: Value,
+        ttl: Duration,
+        now: OffsetDateTime,
+    ) -> Result<CacheWrite, ShardError> {
+        let agent_id = key.agent_id.clone();
+        self.call(&agent_id, move |generation, reply| Command::CachePut {
+            generation,
+            key,
+            result,
+            ttl,
+            now,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn cache_get(&self, key: &ToolCallCacheKey) -> Result<CacheLookup, ShardError> {
+        self.cache_get_at(key, OffsetDateTime::now_utc()).await
+    }
+
+    pub async fn cache_get_at(
+        &self,
+        key: &ToolCallCacheKey,
+        now: OffsetDateTime,
+    ) -> Result<CacheLookup, ShardError> {
+        let key = key.clone();
+        let agent_id = key.agent_id.clone();
+        self.call(&agent_id, move |generation, reply| Command::CacheGet {
+            generation,
+            key,
+            now,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn cache_delete(&self, key: &ToolCallCacheKey) -> Result<bool, ShardError> {
+        let key = key.clone();
+        let agent_id = key.agent_id.clone();
+        self.call(&agent_id, move |generation, reply| Command::CacheDelete {
+            generation,
+            key,
+            reply,
+        })
+        .await
+    }
+
+    async fn call<T: Send + 'static>(
+        &self,
+        agent_id: &str,
+        make_command: impl FnOnce(u64, Sender<Result<T, ShardError>>) -> Command,
+    ) -> Result<T, ShardError> {
+        let shard = self.shard_for_agent(agent_id);
+        let endpoint = self.endpoint(shard)?;
+        if !endpoint.status.ready.load(Ordering::SeqCst) {
+            return Err(ShardError::ShardUnavailable { shard });
+        }
+        let generation = endpoint.status.generation.load(Ordering::SeqCst);
+        let (reply_tx, reply_rx) = flume::bounded(1);
+        endpoint
+            .sender
+            .send_async(make_command(generation, reply_tx))
+            .await
+            .map_err(|_| ShardError::ShardUnavailable { shard })?;
+        reply_rx
+            .recv_async()
+            .await
+            .unwrap_or(Err(ShardError::ShardPanicked { shard, generation }))
+    }
+
+    fn endpoint(&self, shard: ShardId) -> Result<&ShardEndpoint, ShardError> {
+        self.inner
+            .endpoints
+            .get(shard.0)
+            .filter(|endpoint| endpoint.shard == shard)
+            .ok_or(ShardError::ShardUnavailable { shard })
+    }
+
+    #[cfg(test)]
+    fn queued_command_count(&self, shard: ShardId) -> usize {
+        self.endpoint(shard)
+            .expect("test shard exists")
+            .sender
+            .len()
+    }
+
+    #[cfg(test)]
+    async fn record_then_panic(
+        &self,
+        input: RecordInput,
+        created_at: OffsetDateTime,
+        entered: std::sync::mpsc::SyncSender<CrashObserved>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) -> Result<MemoryRecord, ShardError> {
+        let agent_id = input.agent_id.clone();
+        self.call(&agent_id, move |generation, reply| {
+            Command::RecordThenPanic {
+                generation,
+                input,
+                created_at,
+                entered,
+                release,
+                reply,
+            }
+        })
+        .await
+    }
+}
+
+fn stop_started_workers(endpoints: &[ShardEndpoint], workers: &mut Vec<JoinHandle<()>>) {
+    for endpoint in endpoints {
+        endpoint.status.shutting_down.store(true, Ordering::SeqCst);
+        let _ = endpoint.sender.send(Command::Shutdown);
+    }
+    for worker in workers.drain(..) {
+        let _ = worker.join();
+    }
+}
+
+fn shard_thread(
+    _shard: ShardId,
+    core: core_affinity::CoreId,
+    receiver: Receiver<Command>,
+    status: Arc<ShardStatus>,
+    config: MemoryStoreConfig,
+    startup: std::sync::mpsc::SyncSender<Result<(), String>>,
+) {
+    status
+        .affinity_pinned
+        .store(core_affinity::set_for_current(core), Ordering::SeqCst);
+
+    let mut generation = 1_u64;
+    loop {
+        let mut runtime = match monoio::RuntimeBuilder::<ShardDriver>::new().build() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                status.mark_restarting();
+                if generation == 1 {
+                    let _ = startup.send(Err(error.to_string()));
+                    return;
+                }
+                if status.shutting_down.load(Ordering::SeqCst) || receiver.is_disconnected() {
+                    return;
+                }
+                thread::sleep(RUNTIME_REBUILD_RETRY_DELAY);
+                continue;
+            }
+        };
+        let store = match MemoryStore::new(config.clone()) {
+            Ok(store) => store,
+            Err(error) => {
+                status.mark_restarting();
+                if generation == 1 {
+                    let _ = startup.send(Err(error.to_string()));
+                }
+                return;
+            }
+        };
+        let record_id_offset = status.record_id_high_water.load(Ordering::SeqCst);
+        status.publish_ready(generation);
+        if generation == 1 {
+            let _ = startup.send(Ok(()));
+        }
+
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            runtime.block_on(run_generation(
+                receiver.clone(),
+                status.clone(),
+                store,
+                generation,
+                record_id_offset,
+            ))
+        }));
+        match outcome {
+            Ok(GenerationExit::Shutdown | GenerationExit::Disconnected) => return,
+            Err(_) => {
+                // The runtime future and its possibly inconsistent store have
+                // fully unwound before this outer supervisor starts a new
+                // runtime generation on the same shard thread.
+                status.mark_restarting();
+                let restarts = status.restarts.fetch_add(1, Ordering::SeqCst) + 1;
+                if restarts > MAX_RUNTIME_RESTARTS {
+                    return;
+                }
+                generation = generation
+                    .checked_add(1)
+                    .expect("shard generation exhausted");
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GenerationExit {
+    Shutdown,
+    Disconnected,
+}
+
+async fn run_generation(
+    receiver: Receiver<Command>,
+    status: Arc<ShardStatus>,
+    mut store: MemoryStore,
+    generation: u64,
+    record_id_offset: RecordId,
+) -> GenerationExit {
+    loop {
+        let command = match receiver.recv_async().await {
+            Ok(command) => command,
+            Err(_) => return GenerationExit::Disconnected,
+        };
+        if matches!(command, Command::Shutdown) {
+            return GenerationExit::Shutdown;
+        }
+        if command.generation() != Some(generation) {
+            command.reject_restarted(status.shard, generation);
+            continue;
+        }
+
+        // Deliberately do not catch dispatch panics here. They must unwind the
+        // monoio runtime generation and reach the outer shard supervisor.
+        dispatch(&mut store, command, record_id_offset, &status);
+        status.processed.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+enum Command {
+    Record {
+        generation: u64,
+        input: RecordInput,
+        created_at: OffsetDateTime,
+        reply: Sender<Result<MemoryRecord, ShardError>>,
+    },
+    RecordDelete {
+        generation: u64,
+        agent_id: String,
+        record_id: RecordId,
+        reply: Sender<Result<bool, ShardError>>,
+    },
+    Retrieve {
+        generation: u64,
+        agent_id: String,
+        query_vector: Option<Vec<f32>>,
+        limit: usize,
+        reply: Sender<Result<Vec<RetrievedRecord>, ShardError>>,
+    },
+    CachePut {
+        generation: u64,
+        key: ToolCallCacheKey,
+        result: Value,
+        ttl: Duration,
+        now: OffsetDateTime,
+        reply: Sender<Result<CacheWrite, ShardError>>,
+    },
+    CacheGet {
+        generation: u64,
+        key: ToolCallCacheKey,
+        now: OffsetDateTime,
+        reply: Sender<Result<CacheLookup, ShardError>>,
+    },
+    CacheDelete {
+        generation: u64,
+        key: ToolCallCacheKey,
+        reply: Sender<Result<bool, ShardError>>,
+    },
+    #[cfg(test)]
+    RecordThenPanic {
+        generation: u64,
+        input: RecordInput,
+        created_at: OffsetDateTime,
+        entered: std::sync::mpsc::SyncSender<CrashObserved>,
+        release: std::sync::mpsc::Receiver<()>,
+        reply: Sender<Result<MemoryRecord, ShardError>>,
+    },
+    Shutdown,
+}
+
+impl Command {
+    fn generation(&self) -> Option<u64> {
+        match self {
+            Self::Record { generation, .. }
+            | Self::RecordDelete { generation, .. }
+            | Self::Retrieve { generation, .. }
+            | Self::CachePut { generation, .. }
+            | Self::CacheGet { generation, .. }
+            | Self::CacheDelete { generation, .. } => Some(*generation),
+            #[cfg(test)]
+            Self::RecordThenPanic { generation, .. } => Some(*generation),
+            Self::Shutdown => None,
+        }
+    }
+
+    fn reject_restarted(self, shard: ShardId, current: u64) {
+        let submitted = self.generation().unwrap_or(current);
+        let error = || ShardError::ShardRestarted {
+            shard,
+            submitted,
+            current,
+        };
+        match self {
+            Self::Record { reply, .. } => drop(reply.send(Err(error()))),
+            Self::RecordDelete { reply, .. } => drop(reply.send(Err(error()))),
+            Self::Retrieve { reply, .. } => drop(reply.send(Err(error()))),
+            Self::CachePut { reply, .. } => drop(reply.send(Err(error()))),
+            Self::CacheGet { reply, .. } => drop(reply.send(Err(error()))),
+            Self::CacheDelete { reply, .. } => drop(reply.send(Err(error()))),
+            #[cfg(test)]
+            Self::RecordThenPanic { reply, .. } => drop(reply.send(Err(error()))),
+            Self::Shutdown => {}
+        }
+    }
+}
+
+fn dispatch(
+    store: &mut MemoryStore,
+    command: Command,
+    record_id_offset: RecordId,
+    status: &ShardStatus,
+) {
+    match command {
+        Command::Record {
+            input,
+            created_at,
+            reply,
+            ..
+        } => {
+            let result =
+                record_with_reserved_public_id(store, input, created_at, record_id_offset, status);
+            drop(reply.send(result.map_err(Into::into)));
+        }
+        Command::RecordDelete {
+            agent_id,
+            record_id,
+            reply,
+            ..
+        } => {
+            let result = match record_id.checked_sub(record_id_offset) {
+                Some(local_id) if local_id != 0 => store.record_delete(&agent_id, local_id),
+                _ => Ok(false),
+            };
+            drop(reply.send(result.map_err(Into::into)));
+        }
+        Command::Retrieve {
+            agent_id,
+            query_vector,
+            limit,
+            reply,
+            ..
+        } => {
+            let result = store
+                .retrieve(&agent_id, query_vector.as_deref(), limit)
+                .and_then(|records| {
+                    records
+                        .into_iter()
+                        .map(|record| public_retrieved_record(record, record_id_offset))
+                        .collect()
+                });
+            drop(reply.send(result.map_err(Into::into)));
+        }
+        Command::CachePut {
+            key,
+            result,
+            ttl,
+            now,
+            reply,
+            ..
+        } => drop(
+            reply.send(
+                store
+                    .cache_put_at(key, result, ttl, now)
+                    .map_err(Into::into),
+            ),
+        ),
+        Command::CacheGet {
+            key, now, reply, ..
+        } => drop(reply.send(store.cache_get_at(&key, now).map_err(Into::into))),
+        Command::CacheDelete { key, reply, .. } => {
+            drop(reply.send(store.cache_delete(&key).map_err(Into::into)))
+        }
+        #[cfg(test)]
+        Command::RecordThenPanic {
+            generation,
+            input,
+            created_at,
+            entered,
+            release,
+            reply: _,
+        } => {
+            let record =
+                record_with_reserved_public_id(store, input, created_at, record_id_offset, status)
+                    .expect("the chaos mutation is valid");
+            entered
+                .send(CrashObserved {
+                    generation,
+                    record_id: record.id,
+                })
+                .expect("chaos controller is listening");
+            release
+                .recv_timeout(Duration::from_secs(5))
+                .expect("chaos controller releases the victim");
+            panic!("injected shard panic after mutation and before reply");
+        }
+        Command::Shutdown => unreachable!("shutdown is handled outside dispatch"),
+    }
+}
+
+fn record_with_reserved_public_id(
+    store: &mut MemoryStore,
+    input: RecordInput,
+    created_at: OffsetDateTime,
+    record_id_offset: RecordId,
+    status: &ShardStatus,
+) -> Result<MemoryRecord, MemoryError> {
+    let previous = status.record_id_high_water.load(Ordering::SeqCst);
+    let reserved = previous
+        .checked_add(1)
+        .ok_or(MemoryError::RecordIdExhausted)?;
+    status
+        .record_id_high_water
+        .store(reserved, Ordering::SeqCst);
+
+    match store.record_at(input, created_at) {
+        Ok(record) => {
+            let record = public_record(record, record_id_offset)?;
+            debug_assert_eq!(record.id, reserved);
+            Ok(record)
+        }
+        Err(error) => {
+            // A shard has one owning worker, so no successful record can race
+            // this rollback. If record_at panics instead, the reservation is
+            // deliberately retained to fence any ambiguously applied ID.
+            status
+                .record_id_high_water
+                .store(previous, Ordering::SeqCst);
+            Err(error)
+        }
+    }
+}
+
+fn public_record(
+    mut record: MemoryRecord,
+    record_id_offset: RecordId,
+) -> Result<MemoryRecord, MemoryError> {
+    record.id = record_id_offset
+        .checked_add(record.id)
+        .ok_or(MemoryError::RecordIdExhausted)?;
+    Ok(record)
+}
+
+fn public_retrieved_record(
+    mut record: RetrievedRecord,
+    record_id_offset: RecordId,
+) -> Result<RetrievedRecord, MemoryError> {
+    record.record = public_record(record.record, record_id_offset)?;
+    Ok(record)
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CrashObserved {
+    generation: u64,
+    record_id: RecordId,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_lite::future::block_on;
+    use proptest::prelude::*;
+    use serde_json::json;
+    use sqring_memory::HotTierConfig;
+    use time::Duration as TimeDuration;
+
+    const CHAOS_RUNS: usize = 100;
+
+    fn complete_with_timeout<T, F>(label: String, operation: F) -> T
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let (completed_tx, completed_rx) = std::sync::mpsc::sync_channel(1);
+        let worker = thread::spawn(move || {
+            let result = operation();
+            let _ = completed_tx.send(result);
+        });
+        let result = completed_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|error| panic!("{label}: operation did not complete: {error}"));
+        worker
+            .join()
+            .unwrap_or_else(|_| panic!("{label}: operation thread panicked"));
+        result
+    }
+
+    fn memory_config() -> MemoryStoreConfig {
+        MemoryStoreConfig {
+            max_records: 512,
+            max_cache_entries: 512,
+            max_vector_dimensions: 16,
+            max_retrieve_limit: 512,
+            hot_tier: None,
+        }
+    }
+
+    fn shard_config(shard_count: usize) -> ShardConfig {
+        ShardConfig {
+            shard_count: NonZeroUsize::new(shard_count).unwrap(),
+            queue_capacity: NonZeroUsize::new(64).unwrap(),
+            memory: memory_config(),
+        }
+    }
+
+    fn diff_memory_config() -> MemoryStoreConfig {
+        MemoryStoreConfig {
+            max_records: 4,
+            max_cache_entries: 4,
+            max_vector_dimensions: 4,
+            max_retrieve_limit: 4,
+            hot_tier: None,
+        }
+    }
+
+    #[test]
+    fn routing_has_stable_golden_vectors() {
+        let router = Router::new(NonZeroUsize::new(8).unwrap());
+        let agents = [
+            "agent-alpha",
+            "agent-beta",
+            "tenant/東京",
+            "00000000-0000-0000-0000-000000000000",
+            "hot-agent",
+        ];
+        let actual = agents.map(|agent| router.shard_for_agent(agent).0);
+        assert_eq!(actual, [0, 6, 1, 0, 4]);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn routing_is_deterministic_and_in_range(
+            agent in ".{0,128}",
+            count in 1_usize..32,
+        ) {
+            let router = Router::new(NonZeroUsize::new(count).unwrap());
+            let first = router.shard_for_agent(&agent);
+            let second = router.shard_for_agent(&agent);
+            prop_assert_eq!(first, second);
+            prop_assert!(first.0 < count);
+        }
+
+        #[test]
+        fn adding_one_shard_only_keeps_or_moves_to_the_new_shard(
+            agent in ".{0,128}",
+            old_count in 1_usize..31,
+        ) {
+            let old = Router::new(NonZeroUsize::new(old_count).unwrap())
+                .shard_for_agent(&agent);
+            let new = Router::new(NonZeroUsize::new(old_count + 1).unwrap())
+                .shard_for_agent(&agent);
+            prop_assert!(new == old || new == ShardId(old_count));
+        }
+    }
+
+    #[test]
+    fn uniform_and_skewed_load_distribution_are_measured() {
+        const SHARDS: usize = 8;
+        const UNIFORM_KEYS: usize = 100_000;
+        const HOT_REQUESTS: usize = 80_000;
+        const TAIL_REQUESTS: usize = 20_000;
+
+        let router = Router::new(NonZeroUsize::new(SHARDS).unwrap());
+        let mut uniform = [0_usize; SHARDS];
+        for index in 0..UNIFORM_KEYS {
+            uniform[router.shard_for_agent(&format!("uniform-agent-{index}")).0] += 1;
+        }
+        let expected = UNIFORM_KEYS / SHARDS;
+        let tolerance = expected * 5 / 100;
+        assert!(uniform
+            .iter()
+            .all(|count| count.abs_diff(expected) <= tolerance));
+
+        let hot_shard = router.shard_for_agent("hot-agent");
+        let mut skewed = [0_usize; SHARDS];
+        skewed[hot_shard.0] += HOT_REQUESTS;
+        for index in 0..TAIL_REQUESTS {
+            skewed[router.shard_for_agent(&format!("tail-agent-{index}")).0] += 1;
+        }
+        assert!(skewed[hot_shard.0] >= HOT_REQUESTS);
+        eprintln!(
+            "Goal 4 distribution: uniform={uniform:?}; skewed={skewed:?}; hot_shard={}",
+            hot_shard.0
+        );
+    }
+
+    #[test]
+    fn cross_shard_routing_is_rejected_explicitly() {
+        let router = Router::new(NonZeroUsize::new(4).unwrap());
+        let left = agent_for_shard(&router, ShardId(0));
+        let right = agent_for_shard(&router, ShardId(1));
+        let colocated = (10_000_u64..)
+            .map(|candidate| format!("colocated-{candidate}"))
+            .find(|agent| *agent != left && router.shard_for_agent(agent) == ShardId(0))
+            .unwrap();
+        assert_eq!(
+            router.shard_for_agents([left.as_str(), right.as_str()]),
+            Err(ShardError::CrossShardUnsupported)
+        );
+        assert_eq!(
+            router.shard_for_agents([left.as_str(), colocated.as_str()]),
+            Ok(ShardId(0))
+        );
+        assert_eq!(
+            router.shard_for_agents(std::iter::empty()),
+            Err(ShardError::InvalidRoutingInput(
+                "at least one agent_id is required"
+            ))
+        );
+    }
+
+    #[derive(Debug, Clone)]
+    enum DiffOperation {
+        Record { tag: u8, vector_dimensions: u8 },
+        Delete { id: u8 },
+        Retrieve { query_dimensions: u8, limit: u8 },
+        CachePut { key: u8, ttl: u8 },
+        CacheGet { key: u8 },
+        CacheDelete { key: u8 },
+    }
+
+    fn diff_operation() -> impl Strategy<Value = DiffOperation> {
+        prop_oneof![
+            (any::<u8>(), 0_u8..4).prop_map(|(tag, vector_dimensions)| DiffOperation::Record {
+                tag,
+                vector_dimensions,
+            }),
+            any::<u8>().prop_map(|id| DiffOperation::Delete { id }),
+            (0_u8..5, 0_u8..8).prop_map(|(query_dimensions, limit)| {
+                DiffOperation::Retrieve {
+                    query_dimensions,
+                    limit,
+                }
+            }),
+            (any::<u8>(), 1_u8..30).prop_map(|(key, ttl)| DiffOperation::CachePut { key, ttl }),
+            any::<u8>().prop_map(|key| DiffOperation::CacheGet { key }),
+            any::<u8>().prop_map(|key| DiffOperation::CacheDelete { key }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn single_shard_sequences_match_the_goal_1_reference(
+            operations in prop::collection::vec(diff_operation(), 1..64),
+        ) {
+            let config = diff_memory_config();
+            let mut reference = MemoryStore::new(config.clone()).unwrap();
+            let sharded = ShardedMemory::new(ShardConfig {
+                shard_count: NonZeroUsize::new(1).unwrap(),
+                queue_capacity: NonZeroUsize::new(16).unwrap(),
+                memory: config,
+            }).unwrap();
+            let base = OffsetDateTime::UNIX_EPOCH + TimeDuration::days(20_000);
+
+            for (step, operation) in operations.into_iter().enumerate() {
+                let now = base + TimeDuration::seconds(step as i64);
+                match operation {
+                    DiffOperation::Record { tag, vector_dimensions } => {
+                        let mut input = RecordInput::new("diff-agent", format!("record-{tag}"));
+                        input.metadata = json!({"tag": tag});
+                        input.vector = (vector_dimensions != 0)
+                            .then(|| vec![f32::from(tag); usize::from(vector_dimensions)]);
+                        let expected = reference.record_at(input.clone(), now);
+                        let actual = block_on(sharded.record_at(input, now));
+                        prop_assert_eq!(actual.map_err(shard_memory_error), expected);
+                    }
+                    DiffOperation::Delete { id } => {
+                        let id = u64::from(id % 96) + 1;
+                        let expected = reference.record_delete("diff-agent", id);
+                        let actual = block_on(sharded.record_delete("diff-agent", id));
+                        prop_assert_eq!(actual.map_err(shard_memory_error), expected);
+                    }
+                    DiffOperation::Retrieve { query_dimensions, limit } => {
+                        let vector = (query_dimensions != 0)
+                            .then(|| vec![1.0_f32; usize::from(query_dimensions)]);
+                        let expected = reference.retrieve(
+                            "diff-agent",
+                            vector.as_deref(),
+                            usize::from(limit),
+                        );
+                        let actual = block_on(sharded.retrieve(
+                            "diff-agent",
+                            vector.as_deref(),
+                            usize::from(limit),
+                        ));
+                        prop_assert_eq!(actual.map_err(shard_memory_error), expected);
+                    }
+                    DiffOperation::CachePut { key, ttl } => {
+                        let cache_key = diff_cache_key(key);
+                        let result = json!({"value": key});
+                        let ttl = Duration::from_secs(u64::from(ttl));
+                        let expected = reference.cache_put_at(
+                            cache_key.clone(),
+                            result.clone(),
+                            ttl,
+                            now,
+                        );
+                        let actual = block_on(sharded.cache_put_at(
+                            cache_key,
+                            result,
+                            ttl,
+                            now,
+                        ));
+                        prop_assert_eq!(actual.map_err(shard_memory_error), expected);
+                    }
+                    DiffOperation::CacheGet { key } => {
+                        let cache_key = diff_cache_key(key);
+                        let expected = reference.cache_get_at(&cache_key, now);
+                        let actual = block_on(sharded.cache_get_at(&cache_key, now));
+                        prop_assert_eq!(actual.map_err(shard_memory_error), expected);
+                    }
+                    DiffOperation::CacheDelete { key } => {
+                        let cache_key = diff_cache_key(key);
+                        let expected = reference.cache_delete(&cache_key);
+                        let actual = block_on(sharded.cache_delete(&cache_key));
+                        prop_assert_eq!(actual.map_err(shard_memory_error), expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shard_panic_isolated_and_cleanly_restarted_for_100_runs() {
+        let available = core_affinity::get_core_ids()
+            .map(|cores| cores.len())
+            .unwrap_or(0);
+        assert!(
+            available >= 2,
+            "Goal 4 chaos evidence requires at least two logical cores"
+        );
+        let shard_count = available.min(4);
+        let sharded = ShardedMemory::new(shard_config(shard_count)).unwrap();
+        let router = Router::new(NonZeroUsize::new(shard_count).unwrap());
+        let victim = ShardId(0);
+        let victim_agent = agent_for_shard(&router, victim);
+        let healthy_agents = (1..shard_count)
+            .map(|index| agent_for_shard(&router, ShardId(index)))
+            .collect::<Vec<_>>();
+        let base = OffsetDateTime::UNIX_EPOCH + TimeDuration::days(21_000);
+
+        for agent in &healthy_agents {
+            block_on(sharded.record_at(RecordInput::new(agent, "sentinel"), base)).unwrap();
+            block_on(sharded.cache_put_at(
+                ToolCallCacheKey::new(agent, "healthy-tool", json!({"stable": true})),
+                json!({"owner": agent}),
+                Duration::from_secs(3_600),
+                base,
+            ))
+            .unwrap();
+        }
+
+        let mut passed = 0_usize;
+        for run in 0..CHAOS_RUNS {
+            let victim_cache_key =
+                ToolCallCacheKey::new(&victim_agent, "victim-tool", json!({"run": run}));
+            block_on(sharded.cache_put_at(
+                victim_cache_key.clone(),
+                json!({"stale": true}),
+                Duration::from_secs(3_600),
+                base,
+            ))
+            .unwrap();
+            let victim_before = sharded.snapshot(victim).unwrap();
+            let healthy_before = (1..shard_count)
+                .map(|index| sharded.snapshot(ShardId(index)).unwrap())
+                .collect::<Vec<_>>();
+            let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+            let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+            let fault_pool = sharded.clone();
+            let input = RecordInput::new(&victim_agent, format!("ambiguous-{run}"));
+            let (fault_done_tx, fault_done_rx) = std::sync::mpsc::sync_channel(1);
+            let fault = thread::spawn(move || {
+                let result =
+                    block_on(fault_pool.record_then_panic(input, base, entered_tx, release_rx));
+                let _ = fault_done_tx.send(result);
+            });
+
+            let observed = entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|error| panic!("chaos run {run}: victim did not enter: {error}"));
+            assert_eq!(observed.generation, victim_before.generation, "run {run}");
+            assert!(observed.record_id > 0, "run {run}");
+
+            // Queue another victim write behind the paused command. It must
+            // be fenced after restart, never applied to the clean store.
+            let queued_pool = sharded.clone();
+            let queued_agent = victim_agent.clone();
+            let (queued_done_tx, queued_done_rx) = std::sync::mpsc::sync_channel(1);
+            let queued = thread::spawn(move || {
+                let result = block_on(queued_pool.record_at(
+                    RecordInput::new(queued_agent, format!("queued-{run}")),
+                    base,
+                ));
+                let _ = queued_done_tx.send(result);
+            });
+            let queued_deadline = Instant::now() + Duration::from_secs(5);
+            while sharded.queued_command_count(victim) == 0 {
+                assert!(
+                    Instant::now() < queued_deadline,
+                    "chaos run {run}: second victim request was not queued"
+                );
+                thread::yield_now();
+            }
+
+            // The victim runtime is deliberately blocked at the panic point.
+            // Every other core must continue to mutate and serve reads.
+            for agent in &healthy_agents {
+                let write_pool = sharded.clone();
+                let write_agent = agent.clone();
+                complete_with_timeout(format!("chaos run {run}: healthy write"), move || {
+                    block_on(write_pool.record_at(
+                        RecordInput::new(write_agent, format!("healthy-{run}")),
+                        base + TimeDuration::seconds(run as i64 + 1),
+                    ))
+                })
+                .unwrap_or_else(|error| panic!("chaos run {run}: healthy write failed: {error}"));
+                let read_pool = sharded.clone();
+                let read_agent = agent.clone();
+                let records =
+                    complete_with_timeout(format!("chaos run {run}: healthy read"), move || {
+                        block_on(read_pool.retrieve(&read_agent, None, 512))
+                    })
+                    .unwrap_or_else(|error| {
+                        panic!("chaos run {run}: healthy read failed: {error}")
+                    });
+                assert!(records
+                    .iter()
+                    .any(|record| record.record.content == "sentinel"));
+                assert!(records
+                    .iter()
+                    .any(|record| record.record.content == format!("healthy-{run}")));
+            }
+
+            release_tx.send(()).expect("victim release channel is open");
+            assert_eq!(
+                fault_done_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap_or_else(|error| {
+                        panic!("chaos run {run}: fault caller did not complete: {error}")
+                    }),
+                Err(ShardError::ShardPanicked {
+                    shard: victim,
+                    generation: victim_before.generation,
+                }),
+                "run {run}"
+            );
+            fault
+                .join()
+                .unwrap_or_else(|_| panic!("chaos run {run}: fault caller thread panicked"));
+
+            let victim_after = sharded
+                .wait_for_generation_blocking(
+                    victim,
+                    victim_before.generation + 1,
+                    Duration::from_secs(5),
+                )
+                .unwrap_or_else(|error| panic!("chaos run {run}: restart wait failed: {error}"));
+            assert_eq!(
+                victim_after.generation,
+                victim_before.generation + 1,
+                "run {run}"
+            );
+            assert_eq!(
+                victim_after.restarts,
+                victim_before.restarts + 1,
+                "run {run}"
+            );
+            assert_eq!(
+                queued_done_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap_or_else(|error| {
+                        panic!("chaos run {run}: queued caller did not complete: {error}")
+                    }),
+                Err(ShardError::ShardRestarted {
+                    shard: victim,
+                    submitted: victim_before.generation,
+                    current: victim_before.generation + 1,
+                }),
+                "run {run}"
+            );
+            queued
+                .join()
+                .unwrap_or_else(|_| panic!("chaos run {run}: queued caller thread panicked"));
+            for before in &healthy_before {
+                let after = sharded.snapshot(before.shard).unwrap();
+                assert_eq!(after.generation, before.generation, "run {run}");
+                assert_eq!(after.restarts, before.restarts, "run {run}");
+            }
+
+            for agent in &healthy_agents {
+                let records = block_on(sharded.retrieve(agent, None, 512)).unwrap();
+                assert!(
+                    records
+                        .iter()
+                        .any(|record| record.record.content == "sentinel"),
+                    "run {run}: healthy record disappeared after victim restart"
+                );
+                assert!(matches!(
+                    block_on(sharded.cache_get_at(
+                        &ToolCallCacheKey::new(agent, "healthy-tool", json!({"stable": true}),),
+                        base + TimeDuration::seconds(run as i64 + 1),
+                    )),
+                    Ok(CacheLookup::Hit { .. })
+                ));
+            }
+
+            assert!(
+                block_on(sharded.retrieve(&victim_agent, None, 512))
+                    .unwrap()
+                    .is_empty(),
+                "run {run}: victim retained state after restart"
+            );
+            assert_eq!(
+                block_on(sharded.cache_get_at(&victim_cache_key, base)),
+                Ok(CacheLookup::Miss),
+                "run {run}: victim cache retained state after restart"
+            );
+            let mut probe = RecordInput::new(&victim_agent, format!("probe-{run}"));
+            probe.vector = Some(vec![1.0; 2 + run % 3]);
+            let probe = block_on(sharded.record_at(probe, base)).unwrap_or_else(|error| {
+                panic!("chaos run {run}: fresh vector dimension was rejected: {error}")
+            });
+            assert!(
+                probe.id > observed.record_id,
+                "run {run}: public record ID was reused after restart"
+            );
+            assert_eq!(
+                block_on(sharded.record_delete(&victim_agent, observed.record_id)),
+                Ok(false),
+                "run {run}: stale delete reached the new generation"
+            );
+            assert_eq!(
+                block_on(sharded.retrieve(&victim_agent, None, 512))
+                    .unwrap()
+                    .first()
+                    .map(|record| record.record.id),
+                Some(probe.id),
+                "run {run}: stale delete removed the new record"
+            );
+            passed += 1;
+        }
+
+        eprintln!("Goal 4 chaos result: {passed}/{CHAOS_RUNS} runs passed without retries");
+        assert_eq!(passed, CHAOS_RUNS);
+    }
+
+    fn shard_memory_error(error: ShardError) -> MemoryError {
+        match error {
+            ShardError::Memory(error) => error,
+            other => panic!("unexpected sharding error in single-shard diff: {other}"),
+        }
+    }
+
+    fn diff_cache_key(key: u8) -> ToolCallCacheKey {
+        ToolCallCacheKey::new("diff-agent", "tool", json!({"key": key % 16}))
+    }
+
+    fn agent_for_shard(router: &Router, target: ShardId) -> String {
+        (0_u64..)
+            .map(|candidate| format!("agent-{target:?}-{candidate}"))
+            .find(|agent| router.shard_for_agent(agent) == target)
+            .expect("the finite router assigns a candidate to every shard")
+    }
+
+    #[test]
+    fn hot_tier_configuration_can_be_owned_by_each_shard() {
+        let mut config = memory_config();
+        config.hot_tier = Some(HotTierConfig {
+            max_record_entries: 4,
+            max_tool_entries: 4,
+            time_to_live: Duration::from_secs(30),
+        });
+        let pool = ShardedMemory::new(ShardConfig {
+            shard_count: NonZeroUsize::new(1).unwrap(),
+            queue_capacity: NonZeroUsize::new(4).unwrap(),
+            memory: config,
+        })
+        .unwrap();
+        assert_eq!(pool.shard_count(), 1);
+    }
+
+    #[test]
+    fn public_record_id_exhaustion_fails_before_mutating_the_shard() {
+        let sharded = ShardedMemory::new(ShardConfig {
+            shard_count: NonZeroUsize::new(1).unwrap(),
+            queue_capacity: NonZeroUsize::new(4).unwrap(),
+            memory: memory_config(),
+        })
+        .unwrap();
+        sharded.inner.endpoints[0]
+            .status
+            .record_id_high_water
+            .store(RecordId::MAX, Ordering::SeqCst);
+
+        assert_eq!(
+            block_on(sharded.record_at(
+                RecordInput::new("exhausted-agent", "must-not-be-inserted"),
+                OffsetDateTime::UNIX_EPOCH,
+            )),
+            Err(ShardError::Memory(MemoryError::RecordIdExhausted))
+        );
+        assert!(block_on(sharded.retrieve("exhausted-agent", None, 1))
+            .unwrap()
+            .is_empty());
+    }
+}

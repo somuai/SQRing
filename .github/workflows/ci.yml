@@ -18,6 +18,12 @@ jobs:
           components: rustfmt, clippy
       - run: cargo build --workspace --all-targets
       - run: cargo test --workspace --all-targets
+      - name: sqring-shard io_uring parity
+        if: runner.os == 'Linux'
+        run: cargo test -p sqring-shard --no-default-features --features io-uring-runtime
+      - name: sqring-shard legacy epoll parity
+        if: runner.os == 'Linux'
+        run: cargo test -p sqring-shard --no-default-features --features legacy-runtime
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --all -- --check
       - run: rustup component add llvm-tools-preview

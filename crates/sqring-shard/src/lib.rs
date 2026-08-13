@@ -1496,4 +1496,39 @@ mod tests {
             .unwrap()
             .is_empty());
     }
+
+    #[test]
+    fn validation_error_releases_the_public_record_id_reservation() {
+        let sharded = ShardedMemory::new(ShardConfig {
+            shard_count: NonZeroUsize::new(1).unwrap(),
+            queue_capacity: NonZeroUsize::new(4).unwrap(),
+            memory: memory_config(),
+        })
+        .unwrap();
+        let high_water = &sharded.inner.endpoints[0].status.record_id_high_water;
+        assert_eq!(high_water.load(Ordering::SeqCst), 0);
+
+        assert_eq!(
+            block_on(sharded.record_at(
+                RecordInput::new("reservation-agent", ""),
+                OffsetDateTime::UNIX_EPOCH,
+            )),
+            Err(ShardError::Memory(MemoryError::InvalidInput(
+                "content must be non-empty"
+            )))
+        );
+        assert_eq!(
+            high_water.load(Ordering::SeqCst),
+            0,
+            "a validation error must not leak a public ID reservation"
+        );
+
+        let record = block_on(sharded.record_at(
+            RecordInput::new("reservation-agent", "first valid record"),
+            OffsetDateTime::UNIX_EPOCH,
+        ))
+        .unwrap();
+        assert_eq!(record.id, 1, "the rolled-back reservation leaves no gap");
+        assert_eq!(high_water.load(Ordering::SeqCst), 1);
+    }
 }

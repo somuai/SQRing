@@ -33,7 +33,11 @@ The public async facade mirrors Goal 1's operations, including the deterministic
 provides backpressure and prevents an overload-driven unbounded-memory path.
 An explicit multi-agent routing check returns `CrossShardUnsupported` before
 dispatch when its keys do not co-locate. This is a routing guard, not a new
-multi-key transaction API.
+multi-key transaction API. Every current public memory operation takes exactly
+one `agent_id`, so no current MCP tool reaches this branch. It is nevertheless
+tested directly at the routing boundary with distinct cross-shard agents,
+distinct co-located agents, and empty input, so a future multi-key operation
+cannot silently change the contract.
 
 ## Runtime ownership and supervision
 
@@ -87,7 +91,9 @@ delayed delete for a pre-crash ID cannot delete a newly created record.
 Every record command reserves its public ID before entering `MemoryStore`; an
 ordinary validation error rolls the reservation back, while a panic retains it
 to fence an ambiguously applied mutation. Exhaustion is detected before store
-mutation.
+mutation. A direct regression test sends an invalid record through the sharded
+facade, asserts the high-water mark returns exactly to its prior value, then
+asserts the next valid record receives the immediately following public ID.
 Different shards may still issue the same numeric ID; deletion remains
 agent-scoped and routes to the owning shard. Generation one uses offset zero,
 which preserves exact Goal 1 behavior in the single-shard differential test.

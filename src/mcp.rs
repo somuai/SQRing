@@ -12,10 +12,7 @@ pub async fn handle_request(req_str: &str) -> Option<Value> {
 }
 
 pub async fn handle_request_with_protocol(req_str: &str, protocol_version: &str) -> Option<Value> {
-    let req: Value = match serde_json::from_str(req_str) {
-        Ok(v) => v,
-        Err(_) => return None,
-    };
+    let req = parse_stdio_line(req_str).ok()?;
 
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(|m| m.as_str())?;
@@ -145,6 +142,16 @@ pub async fn handle_request_with_protocol(req_str: &str, protocol_version: &str)
     }
 }
 
+/// Parses one UTF-8 line supplied by the stdio transport.
+///
+/// Line framing and dispatch behavior deliberately remain in `main.rs` so
+/// malformed input continues to be skipped without writing non-MCP output to
+/// stdout. Keeping lexical parsing here gives the stdio path a direct fuzzing
+/// seam without invoking tools or a Redis connection.
+pub(crate) fn parse_stdio_line(line: &str) -> Result<Value, &'static str> {
+    serde_json::from_str(line).map_err(|_| "Malformed JSON")
+}
+
 async fn execute_tool(name: &str, args: &Value) -> Result<String, String> {
     let addr = "127.0.0.1:6379";
 
@@ -217,5 +224,52 @@ async fn execute_tool(name: &str, args: &Value) -> Result<String, String> {
             Ok(serde_json::to_string_pretty(&bench_result).unwrap())
         }
         _ => Err(format!("Unknown tool: {}", name)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_stdio_line;
+    use proptest::prelude::*;
+
+    const NEAR_VALID_REQUEST: &[u8] =
+        br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
+
+    fn corrupt_near_valid_request(index: usize, replacement: u8) -> Vec<u8> {
+        let mut bytes = NEAR_VALID_REQUEST.to_vec();
+        bytes[index] = replacement;
+        bytes
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn arbitrary_stdio_bytes_return_a_finite_parse_outcome(
+            bytes in prop::collection::vec(any::<u8>(), 0..4096),
+        ) {
+            let result = std::str::from_utf8(&bytes)
+                .map_err(|_| "Invalid UTF-8")
+                .and_then(parse_stdio_line);
+            prop_assert!(matches!(
+                result,
+                Ok(_) | Err("Invalid UTF-8") | Err("Malformed JSON")
+            ));
+        }
+
+        #[test]
+        fn corrupted_near_valid_stdio_envelopes_return_a_finite_parse_outcome(
+            index in 0..NEAR_VALID_REQUEST.len(),
+            replacement in any::<u8>(),
+        ) {
+            let bytes = corrupt_near_valid_request(index, replacement);
+            let result = std::str::from_utf8(&bytes)
+                .map_err(|_| "Invalid UTF-8")
+                .and_then(parse_stdio_line);
+            prop_assert!(matches!(
+                result,
+                Ok(_) | Err("Invalid UTF-8") | Err("Malformed JSON")
+            ));
+        }
     }
 }

@@ -98,8 +98,11 @@ The test harness starts the compiled server process and uses real TCP client
 connections; it does not call the handler directly for conformance or load
 claims. It verifies initialize, `tools/list`, and tool-schema parity on stdio
 and HTTP; HTTP session creation, SSE disconnect, and DELETE; invalid origin,
-headers, body, JSON, and JSON-RPC envelopes; and a property-based fuzz test of
-the JSON-RPC parser. The load sweep issues actual initialized HTTP sessions at
+headers, body, JSON, and JSON-RPC envelopes; property-based fuzz tests of both
+the stdio line parser and HTTP body parser; and release of the SSE lease after
+an idle stream's bounded lifetime. Each parser corpus contains arbitrary bytes
+and single-byte corruptions of a near-valid JSON-RPC envelope, and accepts only
+a parsed value or a finite clean parse error. The load sweep issues actual initialized HTTP sessions at
 N = 10, 100, 1000, then increasing ceiling candidates, recording elapsed time,
 success/error counts, and p50/p95/p99 client-observed latency. The resulting
 degradation point is recorded only after the live run.

@@ -4,6 +4,7 @@ use std::{
     io::{self, Write},
     net::TcpListener,
     process::{Child, Command, Stdio},
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -49,6 +50,7 @@ struct SweepResult {
 
 #[test]
 fn stdio_and_streamable_http_conform_on_initialize_and_tools_list() {
+    let _guard = integration_test_lock();
     let stdio = run_stdio_conformance();
     assert_eq!(
         stdio[0]
@@ -91,6 +93,7 @@ fn stdio_and_streamable_http_conform_on_initialize_and_tools_list() {
 
 #[test]
 fn http_session_lifecycle_survives_abrupt_sse_disconnect_and_honors_delete() {
+    let _guard = integration_test_lock();
     let server = start_http_server();
     let initialize = block_on(http_post(&server.addr, INITIALIZE_HTTP, None)).unwrap();
     let session_id = session_id(&initialize);
@@ -122,7 +125,66 @@ fn http_session_lifecycle_survives_abrupt_sse_disconnect_and_honors_delete() {
 }
 
 #[test]
+fn stdio_skips_a_truncated_json_rpc_line_and_continues_to_the_next_line() {
+    let _guard = integration_test_lock();
+    let responses = run_stdio_lines(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}\n",
+    );
+
+    assert_eq!(responses.len(), 1, "the truncated line must be skipped");
+    assert_eq!(responses[0]["id"], 2);
+    assert_eq!(
+        responses[0]
+            .pointer("/result/protocolVersion")
+            .and_then(Value::as_str),
+        Some("2024-11-05")
+    );
+}
+
+#[test]
+fn idle_sse_connection_is_closed_after_the_bounded_lifetime() {
+    let _guard = integration_test_lock();
+    let server = start_http_server();
+    let initialize = block_on(http_post(&server.addr, INITIALIZE_HTTP, None)).unwrap();
+    let session_id = session_id(&initialize);
+
+    let (response, elapsed) = block_on(async {
+        let mut stream = TcpStream::connect(&server.addr).await.unwrap();
+        let request = format!(
+            "GET /mcp HTTP/1.1\r\nHost: {}\r\nAccept: text/event-stream\r\nMcp-Session-Id: {session_id}\r\nConnection: close\r\n\r\n",
+            server.addr
+        );
+        let started = Instant::now();
+        stream.write_all(request.as_bytes()).await.unwrap();
+
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        (response, started.elapsed())
+    });
+
+    let response = parse_response(&response).unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.headers.get("content-type").map(String::as_str),
+        Some("text/event-stream")
+    );
+    assert!(response
+        .body
+        .windows(b": keepalive".len())
+        .any(|window| window == b": keepalive"));
+    assert!(
+        elapsed >= Duration::from_millis(200),
+        "server closed an idle SSE stream before its documented bounded lifetime: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "server did not release the idle SSE connection within a bounded interval: {elapsed:?}"
+    );
+}
+
+#[test]
 fn http_rejects_bad_origin_headers_bodies_and_json_rpc_without_crashing() {
+    let _guard = integration_test_lock();
     let server = start_http_server();
 
     let invalid_json = block_on(http_post(&server.addr, "{", None)).unwrap();
@@ -176,6 +238,7 @@ fn http_rejects_bad_origin_headers_bodies_and_json_rpc_without_crashing() {
 
 #[test]
 fn live_server_concurrency_sweep_uses_real_tcp_clients() {
+    let _guard = integration_test_lock();
     let server = start_http_server();
     let mut results = Vec::new();
     for connections in [10, 100, 1000, 2000, 4000, 8000] {
@@ -203,7 +266,24 @@ fn live_server_concurrency_sweep_uses_real_tcp_clients() {
         .all(|pair| pair[1].connections > pair[0].connections));
 }
 
+/// The sweep itself intentionally opens thousands of sockets. Serialize live
+/// server tests so unrelated local servers cannot make its error count flaky.
+fn integration_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
+}
+
 fn run_stdio_conformance() -> Vec<Value> {
+    run_stdio_lines(
+        concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"goal-3-live-test\",\"version\":\"1.0\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
+        )
+        .as_bytes(),
+    )
+}
+
+fn run_stdio_lines(request: &[u8]) -> Vec<Value> {
     let binary = binary_path();
     let mut child = Command::new(binary)
         .stdin(Stdio::piped())
@@ -211,15 +291,11 @@ fn run_stdio_conformance() -> Vec<Value> {
         .stderr(Stdio::null())
         .spawn()
         .expect("start stdio server");
-    let request = concat!(
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"goal-3-live-test\",\"version\":\"1.0\"}}}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
-    );
     child
         .stdin
         .take()
         .unwrap()
-        .write_all(request.as_bytes())
+        .write_all(request)
         .expect("write stdio requests");
     let output = child.wait_with_output().expect("wait for stdio server");
     assert!(output.status.success());

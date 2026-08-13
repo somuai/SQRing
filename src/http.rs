@@ -14,7 +14,13 @@ use monoio_http::{
 };
 use rmcp::model::ProtocolVersion;
 use serde_json::{json, Value};
-use std::{cell::RefCell, collections::HashSet, io, net::SocketAddr, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    io,
+    net::SocketAddr,
+    rc::Rc,
+};
 use uuid::Uuid;
 
 pub const MCP_ENDPOINT: &str = "/mcp";
@@ -27,6 +33,7 @@ type HttpResponse = Response<Payload<Vec<u8>>>;
 struct ServerState {
     sessions: Rc<RefCell<HashSet<String>>>,
     allowed_origins: Rc<HashSet<String>>,
+    active_sse_streams: Rc<Cell<usize>>,
 }
 
 impl ServerState {
@@ -38,6 +45,7 @@ impl ServerState {
                 format!("http://127.0.0.1:{port}"),
                 format!("http://localhost:{port}"),
             ])),
+            active_sse_streams: Rc::new(Cell::new(0)),
         }
     }
 
@@ -53,6 +61,32 @@ impl ServerState {
 
     fn delete_session(&self, session_id: &str) -> bool {
         self.sessions.borrow_mut().remove(session_id)
+    }
+
+    fn start_sse_stream(&self) -> SseStreamLease {
+        self.active_sse_streams
+            .set(self.active_sse_streams.get().saturating_add(1));
+        SseStreamLease {
+            active_sse_streams: self.active_sse_streams.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    fn active_sse_stream_count(&self) -> usize {
+        self.active_sse_streams.get()
+    }
+}
+
+/// Owns one server-side SSE stream allocation until its bounded lifetime ends.
+/// Its `Drop` implementation makes release independently observable in tests.
+struct SseStreamLease {
+    active_sse_streams: Rc<Cell<usize>>,
+}
+
+impl Drop for SseStreamLease {
+    fn drop(&mut self) {
+        self.active_sse_streams
+            .set(self.active_sse_streams.get().saturating_sub(1));
     }
 }
 
@@ -190,7 +224,7 @@ fn handle_get(parts: Parts, state: &ServerState) -> HttpResponse {
     if let Err(response) = required_session(&parts, state) {
         return plain_response(response, None);
     }
-    sse_response()
+    sse_response(state)
 }
 
 fn handle_delete(parts: Parts, state: &ServerState) -> HttpResponse {
@@ -452,12 +486,14 @@ fn plain_response(status: StatusCode, body: Option<Vec<u8>>) -> HttpResponse {
     }
 }
 
-fn sse_response() -> HttpResponse {
+fn sse_response(state: &ServerState) -> HttpResponse {
     let (payload, mut sender) = stream_payload_pair::<Vec<u8>, HttpError>();
+    let lease = state.start_sse_stream();
     sender.feed_data(Some(b": keepalive\n\n".to_vec()));
     monoio::spawn(async move {
         sleep(SSE_STREAM_LIFETIME).await;
         sender.feed_data(None);
+        drop(lease);
     });
     Response::builder()
         .status(StatusCode::OK)
@@ -473,10 +509,40 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    const NEAR_VALID_REQUEST: &[u8] =
+        br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
+
+    fn corrupt_near_valid_request(index: usize, replacement: u8) -> Vec<u8> {
+        let mut bytes = NEAR_VALID_REQUEST.to_vec();
+        bytes[index] = replacement;
+        bytes
+    }
+
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
         #[test]
-        fn malformed_json_rpc_fuzzes_without_a_panic(bytes in prop::collection::vec(any::<u8>(), 0..4096)) {
-            let _ = parse_json_rpc(&bytes);
+        fn arbitrary_http_bodies_return_a_finite_parse_outcome(
+            bytes in prop::collection::vec(any::<u8>(), 0..4096),
+        ) {
+            let result = parse_json_rpc(&bytes);
+            prop_assert!(matches!(
+                result,
+                Ok(_) | Err("Malformed JSON") | Err("Invalid JSON-RPC request")
+            ));
+        }
+
+        #[test]
+        fn corrupted_near_valid_http_envelopes_return_a_finite_parse_outcome(
+            index in 0..NEAR_VALID_REQUEST.len(),
+            replacement in any::<u8>(),
+        ) {
+            let bytes = corrupt_near_valid_request(index, replacement);
+            let result = parse_json_rpc(&bytes);
+            prop_assert!(matches!(
+                result,
+                Ok(_) | Err("Malformed JSON") | Err("Invalid JSON-RPC request")
+            ));
         }
     }
 
@@ -488,5 +554,15 @@ mod tests {
         );
         assert_eq!(parse_json_rpc(br#"[]"#), Err("Invalid JSON-RPC request"));
         assert_eq!(parse_json_rpc(b"not-json"), Err("Malformed JSON"));
+    }
+
+    #[monoio::test_all(enable_timer = true)]
+    async fn idle_sse_stream_releases_its_server_lease_after_the_bounded_lifetime() {
+        let state = ServerState::new("127.0.0.1:3000".parse().unwrap());
+        let _response = sse_response(&state);
+        assert_eq!(state.active_sse_stream_count(), 1);
+
+        sleep(SSE_STREAM_LIFETIME + Duration::from_millis(100)).await;
+        assert_eq!(state.active_sse_stream_count(), 0);
     }
 }

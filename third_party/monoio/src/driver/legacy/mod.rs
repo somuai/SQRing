@@ -26,6 +26,7 @@ mod waker;
 pub(crate) use waker::UnparkHandle;
 
 pub(crate) struct LegacyInner {
+    pub(crate) driver_id: u64,
     pub(crate) io_dispatch: Slab<ScheduledIo>,
     #[cfg(unix)]
     events: mio::Events,
@@ -87,6 +88,7 @@ impl LegacyDriver {
         let thread_id = crate::builder::BUILD_THREAD_ID.with(|id| *id);
 
         let inner = LegacyInner {
+            driver_id: super::next_driver_id(),
             io_dispatch: Slab::new(),
             #[cfg(unix)]
             events: mio::Events::with_capacity(entries as usize),

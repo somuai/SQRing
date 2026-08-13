@@ -355,11 +355,7 @@ impl MemoryStore {
             if entry.expires_at <= now {
                 continue;
             }
-            if entry.canonical_key.is_empty() {
-                return Err(MemoryError::InvalidInput(
-                    "snapshot cache key must be non-empty",
-                ));
-            }
+            validate_stored_canonical_cache_key(&entry.canonical_key)?;
             if !entry.result.is_object() {
                 return Err(MemoryError::InvalidInput("result must be a JSON object"));
             }
@@ -653,6 +649,24 @@ impl MemoryStore {
         self.next_record_id
     }
 
+    /// Removes authoritative cache entries whose absolute expiry has passed.
+    /// Persistence calls this before preflighting a mutation so the reference
+    /// and authoritative stores observe the same time cut.
+    pub fn purge_expired_at(&mut self, now: OffsetDateTime) {
+        let expired = self
+            .cache
+            .iter()
+            .filter(|(_, entry)| entry.expires_at <= now)
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        for key in expired {
+            self.cache.remove(&key);
+            if let Some(hot_tier) = &mut self.hot_tier {
+                hot_tier.tool_results.invalidate(&key);
+            }
+        }
+    }
+
     fn validate_vector_for_agent(&self, agent_id: &str, vector: &[f32]) -> Result<(), MemoryError> {
         validate_vector(vector, self.config.max_vector_dimensions)?;
         if let Some(expected) = self.agent_dimensions.get(agent_id) {
@@ -667,7 +681,7 @@ impl MemoryStore {
     }
 
     fn purge_expired(&mut self, now: OffsetDateTime) {
-        self.cache.retain(|_, entry| entry.expires_at > now);
+        self.purge_expired_at(now);
     }
 
     fn evict_oldest_record(&mut self, agent_id: &str) {
@@ -829,6 +843,34 @@ fn canonical_cache_key(key: &ToolCallCacheKey) -> Result<String, MemoryError> {
         Value::String(key.tool_name.clone()),
         key.arguments.clone(),
     ])))
+}
+
+fn validate_stored_canonical_cache_key(encoded: &str) -> Result<(), MemoryError> {
+    let value: Value = serde_json::from_str(encoded)
+        .map_err(|_| MemoryError::InvalidInput("snapshot cache key is not valid JSON"))?;
+    let Value::Array(parts) = value else {
+        return Err(MemoryError::InvalidInput(
+            "snapshot cache key must encode [agent_id, tool_name, arguments]",
+        ));
+    };
+    if parts.len() != 3 {
+        return Err(MemoryError::InvalidInput(
+            "snapshot cache key must encode [agent_id, tool_name, arguments]",
+        ));
+    }
+    let agent_id = parts[0].as_str().ok_or(MemoryError::InvalidInput(
+        "snapshot cache key agent_id must be a string",
+    ))?;
+    let tool_name = parts[1].as_str().ok_or(MemoryError::InvalidInput(
+        "snapshot cache key tool_name must be a string",
+    ))?;
+    let key = ToolCallCacheKey::new(agent_id, tool_name, parts[2].clone());
+    if canonical_cache_key(&key)? != encoded {
+        return Err(MemoryError::InvalidInput(
+            "snapshot cache key is not canonical",
+        ));
+    }
+    Ok(())
 }
 
 fn canonical_json(value: &Value) -> String {
@@ -1287,8 +1329,8 @@ mod tests {
 
     #[test]
     fn image_import_rejects_corrupt_derived_state_inputs() {
-        let config = config();
-        let mut store = MemoryStore::new(config.clone()).unwrap();
+        let store_config = config();
+        let mut store = MemoryStore::new(store_config.clone()).unwrap();
         store
             .record_at(input("agent", "one", Some(vec![1.0, 0.0])), instant(1))
             .unwrap();
@@ -1297,7 +1339,7 @@ mod tests {
         let mut wrong_flag = image.clone();
         wrong_flag.records[0].record.vector_indexed = false;
         assert_eq!(
-            MemoryStore::from_image(config.clone(), wrong_flag, instant(2)).err(),
+            MemoryStore::from_image(store_config.clone(), wrong_flag, instant(2)).err(),
             Some(MemoryError::InvalidInput(
                 "snapshot vector_indexed flag does not match vector"
             ))
@@ -1306,9 +1348,27 @@ mod tests {
         let mut duplicate = image;
         duplicate.records.push(duplicate.records[0].clone());
         assert_eq!(
-            MemoryStore::from_image(config, duplicate, instant(2)).err(),
+            MemoryStore::from_image(store_config.clone(), duplicate, instant(2)).err(),
             Some(MemoryError::InvalidInput(
                 "snapshot contains duplicate record IDs"
+            ))
+        );
+
+        let mut cache_store = MemoryStore::new(store_config.clone()).unwrap();
+        cache_store
+            .cache_put_at(
+                key(json!({"n": 1})),
+                json!({"ok": true}),
+                Duration::from_secs(60),
+                instant(1),
+            )
+            .unwrap();
+        let mut noncanonical = cache_store.export_image_at(instant(2));
+        noncanonical.cache[0].canonical_key = r#"["agent","weather",{"z":1,"a":2}]"#.to_owned();
+        assert_eq!(
+            MemoryStore::from_image(store_config, noncanonical, instant(2)).err(),
+            Some(MemoryError::InvalidInput(
+                "snapshot cache key is not canonical"
             ))
         );
     }

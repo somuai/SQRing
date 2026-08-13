@@ -13,6 +13,8 @@ use sqring_memory::{
 };
 use sqring_persist::{PersistError, PersistentMemory};
 use std::{
+    fs,
+    io::{self, Write},
     num::NonZeroUsize,
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
@@ -28,6 +30,8 @@ use time::OffsetDateTime;
 use xxhash_rust::xxh3::xxh3_64_with_seed;
 
 const ROUTING_SEED: u64 = 0x5351_5269_6e67_0004;
+const ROUTING_FORMAT_VERSION: u16 = 1;
+const TOPOLOGY_MANIFEST: &str = "sqring-topology-v1";
 const MAX_RUNTIME_RESTARTS: u64 = 100;
 const RUNTIME_REBUILD_RETRY_DELAY: Duration = Duration::from_millis(10);
 
@@ -318,9 +322,15 @@ impl ShardedMemory {
         directory: impl AsRef<Path>,
     ) -> Result<Self, ShardError> {
         let directory = directory.as_ref().to_path_buf();
-        std::fs::create_dir_all(&directory).map_err(|error| ShardError::Startup {
+        create_persistence_directory(&directory).map_err(|error| ShardError::Startup {
             shard: ShardId(0),
             message: format!("failed to create persistence directory: {error}"),
+        })?;
+        ensure_persistence_topology(&directory, config.shard_count).map_err(|error| {
+            ShardError::Startup {
+                shard: ShardId(0),
+                message: format!("persistence topology mismatch: {error}"),
+            }
         })?;
         Self::new_with_persistence(config, Some(directory))
     }
@@ -645,6 +655,91 @@ impl ShardedMemory {
     }
 }
 
+fn ensure_persistence_topology(directory: &Path, shard_count: NonZeroUsize) -> io::Result<()> {
+    let manifest_path = directory.join(TOPOLOGY_MANIFEST);
+    let expected = format!(
+        "format={ROUTING_FORMAT_VERSION}\nshards={}\nrouting=xxh3-rendezvous\nseed={ROUTING_SEED:#018x}\n",
+        shard_count.get()
+    );
+    match fs::read_to_string(&manifest_path) {
+        Ok(actual) if actual == expected => return Ok(()),
+        Ok(actual) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "stored manifest {:?} does not match requested {:?}",
+                    actual.trim_end(),
+                    expected.trim_end()
+                ),
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    // Never adopt pre-existing shard files without a routing manifest: their
+    // agent ownership cannot be reconstructed safely from numeric filenames.
+    let contains_state = fs::read_dir(directory)?.any(|entry| {
+        entry
+            .ok()
+            .and_then(|entry| entry.file_name().into_string().ok())
+            .is_some_and(|name| {
+                name.starts_with("shard-")
+                    && (name.ends_with(".wal") || name.ends_with(".snapshot"))
+            })
+    });
+    if contains_state {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "shard state exists without a topology manifest",
+        ));
+    }
+
+    let temporary = directory.join(format!("{TOPOLOGY_MANIFEST}.tmp"));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&temporary)?;
+    file.write_all(expected.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temporary, &manifest_path)?;
+    fs::File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
+fn create_persistence_directory(directory: &Path) -> io::Result<()> {
+    let mut missing = Vec::new();
+    let mut cursor = directory;
+    while !cursor.try_exists()? {
+        missing.push(cursor.to_path_buf());
+        let parent = cursor.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "persistence directory has no existing ancestor",
+            )
+        })?;
+        cursor = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+    }
+    fs::create_dir_all(directory)?;
+
+    // `create_dir_all` may establish several namespace entries. Persist each
+    // one from the deepest new component back to the existing ancestor.
+    for created in missing {
+        let parent = created
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
+
 fn stop_started_workers(endpoints: &[ShardEndpoint], workers: &mut Vec<JoinHandle<()>>) {
     for endpoint in endpoints {
         endpoint.status.shutting_down.store(true, Ordering::SeqCst);
@@ -661,13 +756,6 @@ enum ShardStore {
 }
 
 impl ShardStore {
-    fn memory_mut(&mut self) -> &mut MemoryStore {
-        match self {
-            Self::Volatile(store) => store,
-            Self::Persistent(store) => store.store_mut(),
-        }
-    }
-
     fn is_persistent(&self) -> bool {
         matches!(self, Self::Persistent(_))
     }
@@ -706,6 +794,9 @@ fn shard_thread(
                 if status.shutting_down.load(Ordering::SeqCst) || receiver.is_disconnected() {
                     return;
                 }
+                if !consume_restart_budget(&status) {
+                    return;
+                }
                 thread::sleep(RUNTIME_REBUILD_RETRY_DELAY);
                 continue;
             }
@@ -731,8 +822,18 @@ fn shard_thread(
                 status.mark_restarting();
                 if generation == 1 {
                     let _ = startup.send(Err(error.to_string()));
+                    return;
                 }
-                return;
+                if status.shutting_down.load(Ordering::SeqCst) || receiver.is_disconnected() {
+                    return;
+                }
+                if !is_transient_recovery_error(&error) || !consume_restart_budget(&status) {
+                    // Corrupt WAL/snapshot data and invalid memory images fail
+                    // closed. Only explicitly transient OS conditions retry.
+                    return;
+                }
+                thread::sleep(RUNTIME_REBUILD_RETRY_DELAY);
+                continue;
             }
         };
         let record_id_offset = if store.is_persistent() {
@@ -765,8 +866,7 @@ fn shard_thread(
                 // fully unwound before this outer supervisor starts a new
                 // runtime generation on the same shard thread.
                 status.mark_restarting();
-                let restarts = status.restarts.fetch_add(1, Ordering::SeqCst) + 1;
-                if restarts > MAX_RUNTIME_RESTARTS {
+                if !consume_restart_budget(&status) {
                     return;
                 }
                 generation = generation
@@ -775,6 +875,21 @@ fn shard_thread(
             }
         }
     }
+}
+
+fn is_transient_recovery_error(error: &PersistError) -> bool {
+    matches!(
+        error,
+        PersistError::Io(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            )
+    )
+}
+
+fn consume_restart_budget(status: &ShardStatus) -> bool {
+    status.restarts.fetch_add(1, Ordering::SeqCst) < MAX_RUNTIME_RESTARTS
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -924,13 +1039,14 @@ async fn dispatch(
                     created_at,
                     record_id_offset,
                     status,
-                ),
+                )
+                .map_err(Into::into),
                 ShardStore::Persistent(store) => {
                     persistent_record_with_reserved_public_id(store, input, created_at, status)
                         .await
                 }
             };
-            drop(reply.send(result.map_err(Into::into)));
+            drop(reply.send(result));
         }
         Command::RecordDelete {
             agent_id,
@@ -961,16 +1077,24 @@ async fn dispatch(
             reply,
             ..
         } => {
-            let result = store
-                .memory_mut()
-                .retrieve(&agent_id, query_vector.as_deref(), limit)
-                .and_then(|records| {
-                    records
-                        .into_iter()
-                        .map(|record| public_retrieved_record(record, record_id_offset))
-                        .collect()
-                });
-            drop(reply.send(result.map_err(Into::into)));
+            let result = match store {
+                ShardStore::Volatile(store) => store
+                    .retrieve(&agent_id, query_vector.as_deref(), limit)
+                    .map_err(Into::into),
+                ShardStore::Persistent(store) => persist_or_restart(
+                    status.shard,
+                    store.retrieve(&agent_id, query_vector.as_deref(), limit),
+                ),
+            }
+            .and_then(|records| {
+                records
+                    .into_iter()
+                    .map(|record| {
+                        public_retrieved_record(record, record_id_offset).map_err(Into::into)
+                    })
+                    .collect()
+            });
+            drop(reply.send(result));
         }
         Command::CachePut {
             key,
@@ -993,14 +1117,15 @@ async fn dispatch(
         }
         Command::CacheGet {
             key, now, reply, ..
-        } => drop(
-            reply.send(
-                store
-                    .memory_mut()
-                    .cache_get_at(&key, now)
-                    .map_err(Into::into),
-            ),
-        ),
+        } => {
+            let result = match store {
+                ShardStore::Volatile(store) => store.cache_get_at(&key, now).map_err(Into::into),
+                ShardStore::Persistent(store) => {
+                    persist_or_restart(status.shard, store.cache_get_at(&key, now))
+                }
+            };
+            drop(reply.send(result));
+        }
         Command::CacheDelete { key, reply, .. } => {
             let result = match store {
                 ShardStore::Volatile(store) => store.cache_delete(&key).map_err(Into::into),
@@ -1019,7 +1144,7 @@ async fn dispatch(
                 }),
                 ShardStore::Persistent(store) => {
                     let plan = store.begin_snapshot(now);
-                    let sequence = plan.sequence;
+                    let sequence = plan.sequence();
                     persist_or_restart(status.shard, store.publish_snapshot(plan).await)
                         .map(|()| sequence)
                 }
@@ -1042,7 +1167,8 @@ async fn dispatch(
                     created_at,
                     record_id_offset,
                     status,
-                ),
+                )
+                .map_err(ShardError::from),
                 ShardStore::Persistent(store) => {
                     persistent_record_with_reserved_public_id(store, input, created_at, status)
                         .await
@@ -1069,7 +1195,7 @@ async fn persistent_record_with_reserved_public_id(
     input: RecordInput,
     created_at: OffsetDateTime,
     status: &ShardStatus,
-) -> Result<MemoryRecord, MemoryError> {
+) -> Result<MemoryRecord, ShardError> {
     let previous = status.record_id_high_water.load(Ordering::SeqCst);
     let reserved = previous
         .checked_add(1)
@@ -1083,26 +1209,52 @@ async fn persistent_record_with_reserved_public_id(
             debug_assert_eq!(record.id, reserved);
             Ok(record)
         }
-        Err(PersistError::Memory(error)) => {
-            // One worker owns this counter. Typed validation failures precede
-            // WAL append and can safely roll the speculative reservation back.
-            status
-                .record_id_high_water
-                .store(previous, Ordering::SeqCst);
-            Err(error)
-        }
-        Err(error) => panic!(
-            "persistent shard {:?} must restart after record failure: {error}",
-            status.shard
-        ),
+        Err(error) => match into_nonfatal_persist_error(status.shard, error) {
+            Ok(error) => {
+                // One worker owns this counter. Typed validation and bounded-
+                // input failures precede WAL append, so rollback is exact.
+                status
+                    .record_id_high_water
+                    .store(previous, Ordering::SeqCst);
+                Err(error)
+            }
+            Err(error) => panic!(
+                "persistent shard {:?} must restart after record failure: {error}",
+                status.shard
+            ),
+        },
     }
 }
 
 fn persist_or_restart<T>(shard: ShardId, result: Result<T, PersistError>) -> Result<T, ShardError> {
     match result {
         Ok(value) => Ok(value),
-        Err(PersistError::Memory(error)) => Err(ShardError::Memory(error)),
-        Err(error) => panic!("persistent shard {shard:?} must restart after I/O failure: {error}"),
+        Err(error) => match into_nonfatal_persist_error(shard, error) {
+            Ok(error) => Err(error),
+            Err(error) => {
+                panic!("persistent shard {shard:?} must restart after I/O failure: {error}")
+            }
+        },
+    }
+}
+
+fn into_nonfatal_persist_error(
+    shard: ShardId,
+    error: PersistError,
+) -> Result<ShardError, PersistError> {
+    match error {
+        PersistError::Memory(error) => Ok(ShardError::Memory(error)),
+        PersistError::WalOperationCapacityExceeded { limit, .. } => {
+            Ok(ShardError::Memory(MemoryError::CapacityExceeded {
+                resource: "persistent WAL operation bytes",
+                limit,
+            }))
+        }
+        PersistError::SnapshotCapacityExceeded { .. } => Ok(ShardError::Persistence {
+            shard,
+            message: error.to_string(),
+        }),
+        error => Err(error),
     }
 }
 
@@ -1695,6 +1847,108 @@ mod tests {
     }
 
     #[test]
+    fn persistence_topology_manifest_rejects_routing_changes_and_orphaned_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let nested = directory.path().join("new-parent").join("new-child");
+        create_persistence_directory(&nested).unwrap();
+        assert!(nested.is_dir());
+
+        ensure_persistence_topology(directory.path(), NonZeroUsize::new(2).unwrap()).unwrap();
+        ensure_persistence_topology(directory.path(), NonZeroUsize::new(2).unwrap()).unwrap();
+        let mismatch = ensure_persistence_topology(directory.path(), NonZeroUsize::new(3).unwrap())
+            .unwrap_err();
+        assert_eq!(mismatch.kind(), io::ErrorKind::InvalidData);
+        assert!(mismatch.to_string().contains("stored manifest"));
+
+        let orphaned = tempfile::tempdir().unwrap();
+        fs::write(orphaned.path().join("shard-0.wal"), b"orphan").unwrap();
+        let missing = ensure_persistence_topology(orphaned.path(), NonZeroUsize::new(1).unwrap())
+            .unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::InvalidData);
+        assert!(missing.to_string().contains("without a topology manifest"));
+    }
+
+    #[test]
+    fn recovery_retry_policy_is_bounded_and_rejects_structural_failures() {
+        assert!(is_transient_recovery_error(&PersistError::Io(
+            io::Error::new(
+                io::ErrorKind::Interrupted,
+                "injected transient recovery failure"
+            )
+        )));
+        assert!(!is_transient_recovery_error(
+            &PersistError::CorruptSnapshot("injected corruption".to_owned())
+        ));
+        assert!(!is_transient_recovery_error(&PersistError::Memory(
+            MemoryError::InvalidInput("injected invalid image")
+        )));
+
+        let status = ShardStatus::new(ShardId(0));
+        for _ in 0..MAX_RUNTIME_RESTARTS {
+            assert!(consume_restart_budget(&status));
+        }
+        assert!(!consume_restart_budget(&status));
+    }
+
+    #[test]
+    fn persistence_capacity_errors_are_typed_and_do_not_require_restart() {
+        let wal_error = into_nonfatal_persist_error(
+            ShardId(2),
+            PersistError::WalOperationCapacityExceeded {
+                actual: 9,
+                limit: 8,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            wal_error,
+            ShardError::Memory(MemoryError::CapacityExceeded {
+                resource: "persistent WAL operation bytes",
+                limit: 8,
+            })
+        );
+
+        let snapshot_error = into_nonfatal_persist_error(
+            ShardId(2),
+            PersistError::SnapshotCapacityExceeded {
+                actual: 513,
+                limit: 512,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            snapshot_error,
+            ShardError::Persistence { shard: ShardId(2), message }
+                if message.contains("513 bytes") && message.contains("512 bytes")
+        ));
+    }
+
+    #[test]
+    fn oversized_persistent_write_does_not_restart_or_consume_a_record_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let sharded = ShardedMemory::new_persistent(shard_config(1), directory.path()).unwrap();
+        let before = sharded.snapshot(ShardId(0)).unwrap();
+        let error = block_on(sharded.record(RecordInput::new(
+            "bounded-agent",
+            "x".repeat(sqring_persist::MAX_FRAME_PAYLOAD + 1),
+        )))
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            ShardError::Memory(MemoryError::CapacityExceeded {
+                resource: "persistent WAL operation bytes",
+                limit: sqring_persist::MAX_FRAME_PAYLOAD,
+            })
+        ));
+        let after = sharded.snapshot(ShardId(0)).unwrap();
+        assert_eq!(after.generation, before.generation);
+        assert_eq!(after.restarts, before.restarts);
+
+        let first = block_on(sharded.record(RecordInput::new("bounded-agent", "small"))).unwrap();
+        assert_eq!(first.id, 1);
+    }
+
+    #[test]
     fn persistent_snapshot_is_consistent_with_concurrent_shard_writes() {
         const WRITES: usize = 100;
         let directory = tempfile::tempdir().unwrap();
@@ -1767,6 +2021,106 @@ mod tests {
         assert_eq!(records.len(), WRITES);
         assert_eq!(records[0].record.content, "record-99");
         assert_eq!(records[WRITES - 1].record.content, "record-0");
+    }
+
+    #[test]
+    fn persistent_shard_restart_recovers_victim_without_touching_other_shards() {
+        let available = core_affinity::get_core_ids()
+            .map(|cores| cores.len())
+            .unwrap_or(0);
+        assert!(
+            available >= 2,
+            "persistent shard-isolation evidence requires two logical cores"
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let config = shard_config(2);
+        let router = Router::new(config.shard_count);
+        let victim_agent = agent_for_shard(&router, ShardId(0));
+        let survivor_agent = agent_for_shard(&router, ShardId(1));
+        let sharded = ShardedMemory::new_persistent(config.clone(), directory.path()).unwrap();
+
+        block_on(sharded.record_at(
+            RecordInput::new(&victim_agent, "victim-prefix"),
+            OffsetDateTime::UNIX_EPOCH,
+        ))
+        .unwrap();
+        block_on(sharded.record_at(
+            RecordInput::new(&survivor_agent, "survivor-prefix"),
+            OffsetDateTime::UNIX_EPOCH,
+        ))
+        .unwrap();
+        let victim_before = sharded.snapshot(ShardId(0)).unwrap();
+        let survivor_before = sharded.snapshot(ShardId(1)).unwrap();
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+        let fault_pool = sharded.clone();
+        let fault_agent = victim_agent.clone();
+        let fault = thread::spawn(move || {
+            block_on(fault_pool.record_then_panic(
+                RecordInput::new(fault_agent, "victim-ambiguous-but-durable"),
+                OffsetDateTime::UNIX_EPOCH + TimeDuration::seconds(1),
+                entered_tx,
+                release_rx,
+            ))
+        });
+        let observed = entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(observed.generation, victim_before.generation);
+
+        // The victim is stopped after its durable mutation while the other
+        // owning runtime continues accepting and persisting work.
+        block_on(sharded.record_at(
+            RecordInput::new(&survivor_agent, "survivor-during-victim-fault"),
+            OffsetDateTime::UNIX_EPOCH + TimeDuration::seconds(1),
+        ))
+        .unwrap();
+        release_tx.send(()).unwrap();
+        assert!(matches!(
+            fault.join().unwrap(),
+            Err(ShardError::ShardPanicked {
+                shard: ShardId(0),
+                generation: 1
+            })
+        ));
+        let victim_after = sharded
+            .wait_for_generation_blocking(
+                ShardId(0),
+                victim_before.generation + 1,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        let survivor_after = sharded.snapshot(ShardId(1)).unwrap();
+        assert_eq!(victim_after.restarts, victim_before.restarts + 1);
+        assert_eq!(survivor_after.generation, survivor_before.generation);
+        assert_eq!(survivor_after.restarts, survivor_before.restarts);
+
+        let victim_records = block_on(sharded.retrieve(&victim_agent, None, 8)).unwrap();
+        assert_eq!(victim_records.len(), 2);
+        assert_eq!(
+            victim_records[0].record.content,
+            "victim-ambiguous-but-durable"
+        );
+        let survivor_records = block_on(sharded.retrieve(&survivor_agent, None, 8)).unwrap();
+        assert_eq!(survivor_records.len(), 2);
+        assert_eq!(
+            survivor_records[0].record.content,
+            "survivor-during-victim-fault"
+        );
+
+        drop(sharded);
+        let recovered = ShardedMemory::new_persistent(config, directory.path()).unwrap();
+        assert_eq!(
+            block_on(recovered.retrieve(&victim_agent, None, 8))
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            block_on(recovered.retrieve(&survivor_agent, None, 8))
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]

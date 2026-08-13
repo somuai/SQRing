@@ -44,35 +44,64 @@ ordering and vector-dimension indexes and starts the hot tier empty.
 A snapshot command captures an immutable image and WAL cutoff in the owning
 shard's serial command stream. The writer stores a checksummed temporary file,
 calls `sync_all`, atomically renames it, syncs the parent directory, and only
-then retires WAL data at or below the cutoff. Writes may continue after image
-capture; recovery loads the snapshot and replays later WAL frames.
+then retires WAL data at or below the cutoff. Snapshot plans are opaque,
+single-use, and bound to the `PersistentMemory` instance that captured them;
+stale, duplicate, future, or previous-instance publication is rejected. The
+library seam permits suffix writes after capture and before publication. At the
+shard API, capture and publication are one serialized command while concurrent
+callers queue on the bounded shard input.
+
+The active WAL is checkpointed before the next mutation once it reaches 64
+MiB, so its steady-state bound is that threshold plus one bounded 8 MiB frame.
+Snapshots have an explicit 512 MiB serialized per-shard limit. Recovery and
+every mutation count the complete resulting snapshot encoding without
+allocating it; `SnapshotCapacityExceeded` is returned before WAL append if the
+mutation would cross the limit. This is the persistence path's explicit input
+bound for otherwise-valid Goal 1 state, and prevents a later automatic
+checkpoint failure from turning an already-durable mutation into an error.
+Snapshots are currently one bounded in-memory JSON frame, not a streaming
+format. WAL and snapshot recovery reject an oversized local file from metadata
+before allocating its body. The shard topology manifest records the shard
+count, routing algorithm/version, and hash seed; startup refuses existing state
+under a different topology or shard files with no manifest. Gateway production
+mode enables this path with `--native-memory-dir PATH`; omission keeps the
+previous volatile behavior.
 
 ## Driver selection and registered buffers
 
 The native path is eligible only on Linux 5.11 or newer because atomic snapshot
 publication uses `IORING_OP_RENAMEAT`; it then probes every required opcode and
-performs a real fixed-buffer registration. Failure of the version, opcode,
-seccomp, resource-limit, or registration checks selects Monoio's legacy driver
-(`epoll` plus `pread`/`pwrite` on Linux, `kqueue` on macOS/other Unix). A forced
-native mode fails instead of silently falling back. Both forced modes run the
-same recovery and correctness suite in Linux CI.
+performs a real 64-by-16-KiB fixed-buffer registration matching the largest
+production table. Failure of the version, opcode, `io_uring_setup`, seccomp, or
+preflight registration checks selects Monoio's legacy driver (`epoll` plus
+`pread`/`pwrite` on Linux, `kqueue` on macOS/other Unix). A later per-runtime
+registration failure retains the owned slab and submits ordinary io_uring I/O;
+it does not make the RESP client or WAL writer unavailable. A forced native
+mode fails instead of silently falling back. Both forced modes run the same
+recovery suite in Linux CI, and macOS CI runs it on kqueue.
 
 Stock Monoio 0.2.4 does not expose `IORING_REGISTER_BUFFERS`,
 `IORING_OP_READ_FIXED`, or `IORING_OP_WRITE_FIXED` (the upstream fixed-buffer
 request remains open as monoio-rs/monoio#38). Reusing a `Vec` would therefore be
 a false implementation. SQRing pins a narrowly scoped, reviewed Monoio patch
-that exposes ring-local registration and fixed read/write operations while
-retaining the existing owned-buffer API. Registration lifetime belongs to one
-runtime/ring; every shard generation and the RESP client register their own
-slab. Legacy mode uses the identical slab through ordinary reads/writes.
-Counters distinguish fixed from ordinary operations so tests and benchmarks
-cannot mistake allocation reuse for kernel registration.
+that exposes driver-ID-bound registration and fixed file operations while
+retaining the existing owned-buffer API. A buffer from runtime generation A
+cannot submit or unregister against generation B. Every shard generation and
+the RESP client obtain their own slab; pool pressure falls back to an ordinary
+owned buffer instead of failing a command. WAL file writes use `WriteFixed`.
+RESP response reads use `ReadFixed`, while socket writes deliberately retain
+`SEND | MSG_NOSIGNAL`: `WriteFixed` on sockets cannot preserve Monoio's SIGPIPE
+suppression across the supported kernel range. Legacy mode uses the same slabs
+through ordinary operations. Counters distinguish fixed from ordinary
+submissions so allocation reuse cannot be mislabeled as registration.
 
-The registered-buffer benchmark alternates ordinary and fixed-buffer variants
-with identical preallocated payloads, operation counts, driver, and durability
-policy. Registration cost is reported separately and outside the steady-state
-loop. WAL (with and without `fdatasync`) and RESP2 are separate rows; negligible
-or negative results are recorded unchanged.
+The registered-buffer benchmark warms both variants, counterbalances
+ordinary-first/fixed-first 100-operation batches, and uses identical
+preallocated 1,024-byte payloads, read capacity, operation counts, driver, and
+durability policy. Registration cost is reported separately and outside the
+steady-state loop. WAL (with and without `fdatasync`) and RESP2 are separate
+rows with per-row fixed-op counter deltas; negligible or negative results are
+recorded unchanged.
 
 The io_uring inventory added by this goal is: `OpenAt`, `Close`, `Read`,
 `Write`, `Fsync`, `RenameAt`, `ReadFixed`, and `WriteFixed`, plus the buffer
@@ -95,17 +124,28 @@ the restricted-op policy to this exact inventory.
 ## Verification plan
 
 - Unit/property tests cover WAL round trips, every torn-tail boundary, bad
-  interior frames, sequence/version/size errors, and replay diffs against the
-  Goal 1 reference model.
-- A snapshot barrier test holds publication after image capture, applies later
-  writes, and proves snapshot-only recovery equals the prefix while
-  snapshot-plus-WAL equals the final state.
-- A helper process runs a mixed multi-agent/multi-shard write burst. A
+  interior frames, sequence/version/size errors, cache put/delete (including an
+  expired delete), terminal sequence handling, bounded file reads, and replay
+  diffs against the Goal 1 reference model.
+- Snapshot tests apply later writes after capture, prove snapshot-only recovery
+  equals the prefix and snapshot-plus-WAL equals final state, reject stale or
+  cross-instance plans, and deterministically force automatic checkpointing.
+- A helper process runs two independent shard runtimes with vector/plain
+  records, per-agent retention eviction, record deletion, and cache put/delete.
+  A
   controller uses one declared seed and 50 predeclared kill delays per forced
   backend, sends `SIGKILL` to the exact PID, verifies signal 9, independently
-  parses the durable WAL prefix, and compares recovered state. There are no
-  retries; the seed, delay, backend, acknowledged sequence, recovered sequence,
-  and state digest are emitted for every run.
+  parses magic/version/shard/sequence/length/CRC32C, replays into a reference
+  `MemoryStore`, and compares the complete recovered image. Startup, kill, and
+  recovery have bounded watchdogs. There are no retries; the seed, delay,
+  backend, acknowledged sequence, recovered sequence, and state digest are
+  emitted for every run.
+- A persistent two-shard panic test proves the victim recovers its durable
+  after-apply mutation while the other shard accepts work during the fault and
+  retains it across a full process-level reopen.
+- A production CLI test records through gateway mode with
+  `--native-memory-dir`, terminates that server, starts a new server against the
+  same directory, and retrieves the exact record.
 - The same persistence tests run with forced `IoUringDriver` and forced
   `LegacyDriver` in Linux CI; macOS additionally covers the kqueue path.
 - Benchmarks assert nonzero fixed-op counters before publishing any registered-

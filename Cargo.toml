@@ -38,3 +38,4 @@ sqring-shard = { path = "crates/sqring-shard" }
 [dev-dependencies]
 proptest = "1.7"
 futures-lite = "2.6"
+tempfile = "3.23"

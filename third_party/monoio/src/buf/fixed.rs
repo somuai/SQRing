@@ -55,13 +55,23 @@ pub(crate) fn count_fixed_write() {
 struct RegistryInner {
     allocations: Vec<UnsafeCell<Box<[u8]>>>,
     leased: Vec<Cell<bool>>,
+    driver_id: u64,
     native: bool,
 }
 
 impl Drop for RegistryInner {
     fn drop(&mut self) {
-        if self.native && crate::driver::unregister_fixed_buffers().is_ok() {
-            UNREGISTRATIONS.fetch_add(1, Ordering::Relaxed);
+        if self.native {
+            if crate::driver::unregister_fixed_buffers(self.driver_id).is_ok() {
+                UNREGISTRATIONS.fetch_add(1, Ordering::Relaxed);
+            } else {
+                // The kernel still references these pages. Leaking only on
+                // this exceptional teardown path is required for safety; ring
+                // destruction subsequently releases the kernel references.
+                for allocation in self.allocations.drain(..) {
+                    std::mem::forget(allocation.into_inner());
+                }
+            }
         }
     }
 }
@@ -101,15 +111,16 @@ impl FixedBufferRegistry {
                 }
             })
             .collect::<Vec<_>>();
-        let native = crate::driver::register_fixed_buffers(&iovecs)?;
-        if native {
+        let registration = crate::driver::register_fixed_buffers(&iovecs)?;
+        if registration.native {
             REGISTRATIONS.fetch_add(1, Ordering::Relaxed);
         }
         Ok(Self {
             inner: Rc::new(RegistryInner {
                 allocations,
                 leased: (0..count).map(|_| Cell::new(false)).collect(),
-                native,
+                driver_id: registration.driver_id,
+                native: registration.native,
             }),
         })
     }
@@ -120,7 +131,11 @@ impl FixedBufferRegistry {
     pub fn shared(count: u16, buffer_size: usize) -> io::Result<Self> {
         SHARED_REGISTRY.with(|slot| {
             if let Some(inner) = slot.borrow().upgrade() {
-                if inner.allocations.len() < usize::from(count)
+                if crate::driver::current_driver_id() != Some(inner.driver_id) {
+                    // The thread may host sequential runtime generations. A
+                    // table belongs to the exact driver that registered it,
+                    // not merely to its OS thread.
+                } else if inner.allocations.len() < usize::from(count)
                     || inner
                         .allocations
                         .first()
@@ -130,8 +145,9 @@ impl FixedBufferRegistry {
                         io::ErrorKind::InvalidInput,
                         "existing shared fixed-buffer table is smaller than requested",
                     ));
+                } else {
+                    return Ok(Self { inner });
                 }
-                return Ok(Self { inner });
             }
             let registry = Self::new(count, buffer_size)?;
             *slot.borrow_mut() = Rc::downgrade(&registry.inner);
@@ -234,7 +250,9 @@ unsafe impl IoBuf for FixedBuf {
     }
 
     fn fixed_index(&self) -> Option<u16> {
-        self.inner.native.then_some(self.index)
+        (self.inner.native
+            && crate::driver::current_driver_id() == Some(self.inner.driver_id))
+        .then_some(self.index)
     }
 }
 
@@ -252,6 +270,46 @@ unsafe impl IoBufMut for FixedBuf {
     }
 
     fn fixed_index(&self) -> Option<u16> {
-        self.inner.native.then_some(self.index)
+        (self.inner.native
+            && crate::driver::current_driver_id() == Some(self.inner.driver_id))
+        .then_some(self.index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_tables_and_fixed_indices_are_bound_to_one_runtime_instance() {
+        let mut first_runtime = crate::RuntimeBuilder::<crate::FusionDriver>::new()
+            .build()
+            .unwrap();
+        let (first_registry, first_buffer) = first_runtime.block_on(async {
+            let registry = FixedBufferRegistry::shared(1, 64).unwrap();
+            let buffer = registry.acquire(0).unwrap();
+            assert_eq!(
+                IoBuf::fixed_index(&buffer).is_some(),
+                registry.inner.native
+            );
+            (registry, buffer)
+        });
+        let first_driver_id = first_registry.inner.driver_id;
+
+        let mut second_runtime = crate::RuntimeBuilder::<crate::FusionDriver>::new()
+            .build()
+            .unwrap();
+        let (second_registry, first_buffer) = second_runtime.block_on(async move {
+            assert_eq!(IoBuf::fixed_index(&first_buffer), None);
+            let registry = FixedBufferRegistry::shared(1, 64).unwrap();
+            assert_ne!(registry.inner.driver_id, first_driver_id);
+            (registry, first_buffer)
+        });
+
+        second_runtime.block_on(async move { drop(second_registry) });
+        first_runtime.block_on(async move {
+            drop(first_buffer);
+            drop(first_registry);
+        });
     }
 }

@@ -64,14 +64,20 @@ fn detect_uring_inner() -> bool {
     }
 
     // A supported fixed opcode is not enough: seccomp, memlock, or resource
-    // policy may still reject buffer registration. Probe with the largest
-    // default table SQRing creates on one runtime, then release it.
-    let mut registration_probe = vec![0_u8; 1024 * 1024];
-    let iovec = libc::iovec {
-        iov_base: registration_probe.as_mut_ptr().cast(),
-        iov_len: registration_probe.len(),
-    };
-    if unsafe { uring.submitter().register_buffers(&[iovec]) }.is_err() {
+    // policy may still reject buffer registration. Probe the largest table
+    // shape SQRing creates (the RESP pool: 64 x 16 KiB), not merely the same
+    // aggregate byte count in one iovec.
+    let mut registration_probe = (0..64)
+        .map(|_| vec![0_u8; 16 * 1024].into_boxed_slice())
+        .collect::<Vec<_>>();
+    let iovecs = registration_probe
+        .iter_mut()
+        .map(|allocation| libc::iovec {
+            iov_base: allocation.as_mut_ptr().cast(),
+            iov_len: allocation.len(),
+        })
+        .collect::<Vec<_>>();
+    if unsafe { uring.submitter().register_buffers(&iovecs) }.is_err() {
         return false;
     }
     uring.submitter().unregister_buffers().is_ok()

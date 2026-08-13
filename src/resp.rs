@@ -30,31 +30,39 @@ impl RespClient {
 
         let command = cmd.into_bytes();
         if command.len() <= RESP_FIXED_BUFFER_SIZE {
-            let mut write_buf = self
-                .fixed_buffers
-                .acquire_any()
-                .ok_or_else(|| anyhow!("registered RESP buffer pool is exhausted"))?;
-            write_buf.copy_from_slice(&command)?;
-            let (result, _) = self.stream.write_all(write_buf).await;
-            result?;
+            if let Some(mut write_buf) = self.fixed_buffers.acquire_any() {
+                write_buf.copy_from_slice(&command)?;
+                let (result, _) = self.stream.write_all(write_buf).await;
+                result?;
+            } else {
+                // Registered buffers are an optimization. Pool pressure must
+                // degrade to ordinary owned I/O, not reject a valid command.
+                let (result, _) = self.stream.write_all(command).await;
+                result?;
+            }
         } else {
             let (result, _) = self.stream.write_all(command).await;
             result?;
         }
 
-        let mut read_buf = self
-            .fixed_buffers
-            .acquire_any()
-            .ok_or_else(|| anyhow!("registered RESP buffer pool is exhausted"))?;
-        read_buf.clear();
-        let (result, read_buf) = self.stream.read(read_buf).await;
-        let n = result?;
+        let response = if let Some(mut read_buf) = self.fixed_buffers.acquire_any() {
+            read_buf.clear();
+            let (result, read_buf) = self.stream.read(read_buf).await;
+            let n = result?;
+            if n == 0 {
+                return Err(anyhow!("Redis connection closed"));
+            }
+            String::from_utf8_lossy(&read_buf[..n]).into_owned()
+        } else {
+            let read_buf = vec![0_u8; RESP_FIXED_BUFFER_SIZE];
+            let (result, read_buf) = self.stream.read(read_buf).await;
+            let n = result?;
+            if n == 0 {
+                return Err(anyhow!("Redis connection closed"));
+            }
+            String::from_utf8_lossy(&read_buf[..n]).into_owned()
+        };
 
-        if n == 0 {
-            return Err(anyhow!("Redis connection closed"));
-        }
-
-        let response = String::from_utf8_lossy(&read_buf[..n]);
         parse_resp(&response)
     }
 
@@ -140,13 +148,73 @@ mod tests {
         assert_eq!(client.set("agent", "value").await.unwrap(), "OK");
         let after = monoio::buf::fixed_io_stats();
         if native {
-            assert!(after.fixed_writes > before.fixed_writes);
+            // Socket sends deliberately retain SEND + MSG_NOSIGNAL instead of
+            // unsafe WRITE_FIXED; the response read consumes the fixed table.
             assert!(after.fixed_reads > before.fixed_reads);
         } else {
-            assert_eq!(after.fixed_writes, before.fixed_writes);
-            assert_eq!(after.fixed_reads, before.fixed_reads);
+            // Counters are process-global; an independently-running io_uring
+            // test may advance them. The client's per-runtime flag is the
+            // authoritative fallback assertion.
+            assert!(!client.uses_kernel_registered_buffers());
         }
         drop(client);
         server.join().unwrap();
+    }
+
+    #[monoio::test_all]
+    async fn resp_pool_exhaustion_falls_back_to_owned_buffers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 128];
+            let read = stream.read(&mut request).unwrap();
+            assert!(std::str::from_utf8(&request[..read])
+                .unwrap()
+                .contains("SET"));
+            stream.write_all(b"+OK\r\n").unwrap();
+        });
+
+        let mut client = RespClient::connect(&address.to_string()).await.unwrap();
+        let held = (0..RESP_SHARED_BUFFER_COUNT)
+            .map(|index| client.fixed_buffers.acquire(index).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(client.set("agent", "value").await.unwrap(), "OK");
+        drop(held);
+        drop(client);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn fixed_buffer_tables_cannot_cross_sequential_runtime_instances() {
+        use monoio::buf::IoBuf;
+
+        let mut first_runtime = monoio::RuntimeBuilder::<monoio::FusionDriver>::new()
+            .build()
+            .unwrap();
+        let (first_registry, first_buffer) = first_runtime.block_on(async {
+            let registry = FixedBufferRegistry::shared(2, 64).unwrap();
+            let buffer = registry.acquire(0).unwrap();
+            (registry, buffer)
+        });
+        let first_pointer = first_buffer.read_ptr() as usize;
+
+        let mut second_runtime = monoio::RuntimeBuilder::<monoio::FusionDriver>::new()
+            .build()
+            .unwrap();
+        let (second_registry, first_buffer) = second_runtime.block_on(async move {
+            assert_eq!(first_buffer.fixed_index(), None);
+            let registry = FixedBufferRegistry::shared(2, 64).unwrap();
+            let second_buffer = registry.acquire(0).unwrap();
+            assert_ne!(second_buffer.read_ptr() as usize, first_pointer);
+            drop(second_buffer);
+            (registry, first_buffer)
+        });
+
+        second_runtime.block_on(async move { drop(second_registry) });
+        first_runtime.block_on(async move {
+            drop(first_buffer);
+            drop(first_registry);
+        });
     }
 }

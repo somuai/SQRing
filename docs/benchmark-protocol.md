@@ -8,11 +8,13 @@ registered-buffer change required before those full-system measurements.
 
 The reproducible harness is `goal6-buffer-bench` in `sqring-persist`. CI runs it
 in release mode with the compile-time forced `IoUringDriver`; it fails unless
-kernel buffer registration succeeds and both `ReadFixed` and `WriteFixed`
-counters advance. An ordinary owned buffer and a registered buffer are
-preallocated with the same 1,024-byte payload. Tests alternate 100-operation
-ordinary/fixed batches to reduce order drift. Registration is outside the
-steady-state timing and reported separately.
+kernel buffer registration succeeds, WAL rows advance `WriteFixed`, and the
+RESP row advances `ReadFixed`. RESP sends retain `SEND | MSG_NOSIGNAL` to avoid
+the socket `WriteFixed` SIGPIPE hazard. An ordinary owned buffer and a
+registered buffer are preallocated with the same 1,024-byte payload. Both
+variants receive 100 warmup operations, and successive 100-operation batches
+counterbalance which variant runs first. Registration is outside steady-state
+timing and reported separately; fixed-op counters are captured per row.
 
 WAL writes are measured both without a durability barrier and with `fdatasync`
 after every operation. The RESP-shaped case uses two persistent loopback TCP

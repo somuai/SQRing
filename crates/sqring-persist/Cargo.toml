@@ -9,10 +9,10 @@ license = "MIT"
 default = ["fusion-runtime"]
 fusion-runtime = ["monoio/iouring", "monoio/legacy", "monoio/sync", "monoio/renameat"]
 io-uring-runtime = ["monoio/iouring", "monoio/sync", "monoio/renameat"]
-legacy-runtime = ["monoio/legacy", "monoio/sync"]
+legacy-runtime = ["monoio/legacy", "monoio/sync", "monoio/renameat"]
 
 [dependencies]
-crc32fast = "1.5"
+crc32c = "0.6.8"
 hdrhistogram = "7.5"
 monoio = { version = "0.2", default-features = false, features = ["macros"] }
 serde = { version = "1.0", features = ["derive"] }

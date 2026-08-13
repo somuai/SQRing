@@ -10,6 +10,7 @@ use std::{
     collections::HashMap,
     io::{self, BufRead},
     num::NonZeroUsize,
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -30,6 +31,7 @@ struct GatewayOptions {
     upstream: GatewayUpstream,
     cache_agent_id: String,
     cache_policies: HashMap<String, CachePolicy>,
+    persistence_directory: Option<PathBuf>,
 }
 
 enum RunMode {
@@ -97,11 +99,12 @@ async fn run_gateway_stdio(options: GatewayOptions) -> Result<(), String> {
         memory_config,
     )
     .map_err(|error| error.to_string())?;
-    let gateway = Gateway::new(
-        upstream,
-        ShardedMemory::new(shard_config).map_err(|error| error.to_string())?,
-        options.cache_policies,
-    );
+    let memory = match options.persistence_directory {
+        Some(directory) => ShardedMemory::new_persistent(shard_config, directory),
+        None => ShardedMemory::new(shard_config),
+    }
+    .map_err(|error| error.to_string())?;
+    let gateway = Gateway::new(upstream, memory, options.cache_policies);
     let context = RequestContext {
         cache_agent_id: options.cache_agent_id,
     };
@@ -170,6 +173,7 @@ fn parse_gateway_options(args: Vec<String>) -> Result<GatewayOptions, String> {
     let mut upstream_args = Vec::new();
     let mut cache_agent_id = "sqring-gateway".to_string();
     let mut cache_policies = HashMap::new();
+    let mut persistence_directory = None;
 
     while let Some(argument) = args.next() {
         match argument.as_str() {
@@ -227,6 +231,20 @@ fn parse_gateway_options(args: Vec<String>) -> Result<GatewayOptions, String> {
                     },
                 );
             }
+            "--native-memory-dir" => {
+                let directory = args
+                    .next()
+                    .ok_or_else(|| "--native-memory-dir requires PATH".to_string())?;
+                if directory.is_empty() {
+                    return Err("--native-memory-dir requires a non-empty path".into());
+                }
+                if persistence_directory
+                    .replace(PathBuf::from(directory))
+                    .is_some()
+                {
+                    return Err("--native-memory-dir may be specified only once".into());
+                }
+            }
             "--transport" | "--listen" => {
                 return Err("gateway mode currently serves downstream MCP over stdio".into())
             }
@@ -246,6 +264,7 @@ fn parse_gateway_options(args: Vec<String>) -> Result<GatewayOptions, String> {
         upstream,
         cache_agent_id,
         cache_policies,
+        persistence_directory,
     })
 }
 
@@ -395,6 +414,8 @@ mod tests {
             "server.js".into(),
             "--gateway-cache-tool".into(),
             "echo=5000".into(),
+            "--native-memory-dir".into(),
+            "/tmp/sqring-native".into(),
         ])
         .unwrap();
         assert!(matches!(
@@ -403,6 +424,8 @@ mod tests {
                 if matches!(options.upstream, GatewayUpstream::Stdio { ref program, ref args }
                     if program == "node" && args == &["server.js"])
                     && options.cache_policies.len() == 1
+                    && options.persistence_directory.as_deref()
+                        == Some(std::path::Path::new("/tmp/sqring-native"))
         ));
     }
 }

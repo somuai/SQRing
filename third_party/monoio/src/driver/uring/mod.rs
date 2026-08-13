@@ -57,6 +57,7 @@ pub struct IoUringDriver {
 }
 
 pub(crate) struct UringInner {
+    pub(crate) driver_id: u64,
     /// In-flight operations
     ops: Ops,
 
@@ -106,6 +107,7 @@ impl IoUringDriver {
         let uring = ManuallyDrop::new(urb.build(entries)?);
 
         let inner = Rc::new(UnsafeCell::new(UringInner {
+            driver_id: super::next_driver_id(),
             #[cfg(feature = "poll-io")]
             poll: super::poll::Poll::with_capacity(entries as usize)?,
             #[cfg(feature = "poll-io")]
@@ -141,6 +143,7 @@ impl IoUringDriver {
         let (waker_sender, waker_receiver) = flume::unbounded::<std::task::Waker>();
 
         let inner = Rc::new(UnsafeCell::new(UringInner {
+            driver_id: super::next_driver_id(),
             #[cfg(feature = "poll-io")]
             poller_installed: false,
             #[cfg(feature = "poll-io")]

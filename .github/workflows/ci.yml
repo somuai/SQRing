@@ -11,6 +11,7 @@ jobs:
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -54,8 +55,23 @@ jobs:
         with:
           name: goal6-buffer-benchmark
           path: goal6-buffer-bench.json
+      - name: Goal 6 macOS kqueue evidence note
+        if: runner.os == 'Linux'
+        run: echo "macOS kqueue parity runs in the dedicated goal6-kqueue job"
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --all -- --check
       - run: rustup component add llvm-tools-preview
       - run: cargo install cargo-llvm-cov --version 0.8.7 --locked
       - run: cargo llvm-cov --package sqring-memory --lib --summary-only --fail-under-lines 90
+
+  goal6-kqueue:
+    name: Goal 6 kqueue parity
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Goal 6 persistence kqueue parity and 50-run SIGKILL recovery
+        run: >-
+          cargo test -p sqring-persist --no-default-features
+          --features legacy-runtime -- --nocapture --test-threads=1

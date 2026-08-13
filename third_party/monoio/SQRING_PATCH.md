@@ -6,14 +6,18 @@ small, source-reviewed additions required by SQRing Goal 6:
 1. correct the independent `renameat` feature's missing `Op` import;
 2. remove an obsolete `#[must_use]` attribute on the `Default` trait impl that
    is rejected by the workspace's warnings-as-errors gate;
-3. expose ring-local registered-buffer lifetime management;
-4. select `ReadFixed`/`WriteFixed` for buffers registered on the current ring;
+3. expose registered-buffer lifetime management bound to an exact driver ID,
+   so a safe buffer cannot use or unregister a sequential runtime's table;
+4. select `ReadFixed`/`WriteFixed` for file buffers registered on the current
+   ring, while retaining `SEND | MSG_NOSIGNAL` for sockets;
 5. expose counters that prove fixed operations were submitted.
 
 Fusion detection is also tightened to Linux 5.11+, probes `RenameAt`,
-`ReadFixed`, and `WriteFixed`, and performs a real 1 MiB registration probe.
-Failure chooses Monoio's existing legacy runtime rather than leaving an
-apparently-supported io_uring path to fail on first application I/O.
+`ReadFixed`, and `WriteFixed`, and performs a real 64-by-16-KiB registration
+probe matching the largest production table. Preflight failure chooses
+Monoio's existing legacy runtime. A later transient registration failure keeps
+the runtime available and submits ordinary owned-buffer I/O instead of failing
+the RESP client or WAL writer.
 
 The public owned-buffer API remains the ownership boundary. The additions are
 kept here because upstream issue monoio-rs/monoio#38 remains open and stock

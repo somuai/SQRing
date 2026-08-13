@@ -53,17 +53,11 @@ impl<T: IoBuf> Op<Send<T>> {
 impl<T: IoBuf> OpAble for Send<T> {
     #[cfg(all(target_os = "linux", feature = "iouring"))]
     fn uring_op(&mut self) -> io_uring::squeue::Entry {
-        if let Some(index) = self.buf.fixed_index() {
-            crate::buf::fixed::count_fixed_write();
-            return opcode::WriteFixed::new(
-                types::Fd(self.fd.raw_fd()),
-                self.buf.read_ptr(),
-                self.buf.bytes_init() as _,
-                index,
-            )
-            .offset(u64::MAX)
-            .build();
-        }
+        // Do not turn socket sends into WRITE_FIXED. Unlike SEND, WRITE_FIXED
+        // cannot carry MSG_NOSIGNAL on the kernels SQRing supports, so a peer
+        // reset could terminate the entire process with SIGPIPE. A FixedBuf is
+        // still stable owned memory here; SEND simply does not consume its
+        // registered index.
         #[allow(deprecated)]
         #[cfg(feature = "zero-copy")]
         fn zero_copy_flag_guard<T: IoBuf>(buf: &T) -> libc::c_int {

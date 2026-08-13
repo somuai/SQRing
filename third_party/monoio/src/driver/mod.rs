@@ -21,9 +21,18 @@ mod util;
 
 use std::{
     io,
+    sync::atomic::{AtomicU64, Ordering},
     task::{Context, Poll},
     time::Duration,
 };
+
+static NEXT_DRIVER_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_driver_id() -> u64 {
+    NEXT_DRIVER_ID
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .expect("monoio driver identity exhausted")
+}
 
 #[allow(unreachable_pub)]
 #[cfg(feature = "legacy")]
@@ -97,6 +106,15 @@ pub(crate) enum Inner {
 }
 
 impl Inner {
+    fn driver_id(&self) -> u64 {
+        match self {
+            #[cfg(all(target_os = "linux", feature = "iouring"))]
+            Inner::Uring(this) => unsafe { (*this.get()).driver_id },
+            #[cfg(feature = "legacy")]
+            Inner::Legacy(this) => unsafe { (*this.get()).driver_id },
+        }
+    }
+
     fn submit_with<T: OpAble>(&self, data: T) -> io::Result<Op<T>> {
         match self {
             #[cfg(all(target_os = "linux", feature = "iouring"))]
@@ -211,7 +229,16 @@ impl Inner {
     }
 }
 
-pub(crate) fn register_fixed_buffers(bufs: &[libc::iovec]) -> io::Result<bool> {
+pub(crate) struct FixedBufferRegistration {
+    pub(crate) driver_id: u64,
+    pub(crate) native: bool,
+}
+
+pub(crate) fn current_driver_id() -> Option<u64> {
+    CURRENT.try_with(|inner| inner.map(Inner::driver_id))
+}
+
+pub(crate) fn register_fixed_buffers(bufs: &[libc::iovec]) -> io::Result<FixedBufferRegistration> {
     #[cfg(not(all(target_os = "linux", feature = "iouring")))]
     let _ = bufs;
     CURRENT.with(|inner| match inner {
@@ -219,21 +246,36 @@ pub(crate) fn register_fixed_buffers(bufs: &[libc::iovec]) -> io::Result<bool> {
         Inner::Uring(this) => {
             let inner = unsafe { &mut *this.get() };
             if inner.fixed_buffers_registered {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "this runtime already has a fixed-buffer table",
-                ));
+                return Ok(FixedBufferRegistration {
+                    driver_id: inner.driver_id,
+                    native: false,
+                });
             }
-            unsafe { inner.uring.submitter().register_buffers(bufs)? };
+            if unsafe { inner.uring.submitter().register_buffers(bufs) }.is_err() {
+                // Runtime selection already established that io_uring itself is
+                // usable. A later table-registration failure must not make the
+                // client or WAL unavailable: retain the owned slab and let its
+                // IoBuf implementation submit ordinary operations.
+                return Ok(FixedBufferRegistration {
+                    driver_id: inner.driver_id,
+                    native: false,
+                });
+            }
             inner.fixed_buffers_registered = true;
-            Ok(true)
+            Ok(FixedBufferRegistration {
+                driver_id: inner.driver_id,
+                native: true,
+            })
         }
         #[cfg(feature = "legacy")]
-        Inner::Legacy(_) => Ok(false),
+        Inner::Legacy(this) => Ok(FixedBufferRegistration {
+            driver_id: unsafe { (*this.get()).driver_id },
+            native: false,
+        }),
     })
 }
 
-pub(crate) fn unregister_fixed_buffers() -> io::Result<()> {
+pub(crate) fn unregister_fixed_buffers(owner_driver_id: u64) -> io::Result<()> {
     if !CURRENT.is_set() {
         return Err(io::Error::new(
             io::ErrorKind::Other,
@@ -244,6 +286,12 @@ pub(crate) fn unregister_fixed_buffers() -> io::Result<()> {
         #[cfg(all(target_os = "linux", feature = "iouring"))]
         Inner::Uring(this) => {
             let inner = unsafe { &mut *this.get() };
+            if inner.driver_id != owner_driver_id {
+                return Err(io::Error::new(
+                    io::ErrorKind::Other,
+                    "fixed buffers must be dropped inside their owning runtime",
+                ));
+            }
             if inner.fixed_buffers_registered {
                 inner.uring.submitter().unregister_buffers()?;
                 inner.fixed_buffers_registered = false;
@@ -251,7 +299,12 @@ pub(crate) fn unregister_fixed_buffers() -> io::Result<()> {
             Ok(())
         }
         #[cfg(feature = "legacy")]
-        Inner::Legacy(_) => Ok(()),
+        Inner::Legacy(this) if unsafe { (*this.get()).driver_id } == owner_driver_id => Ok(()),
+        #[cfg(feature = "legacy")]
+        Inner::Legacy(_) => Err(io::Error::new(
+            io::ErrorKind::Other,
+            "fixed buffers must be dropped inside their owning runtime",
+        )),
     })
 }
 

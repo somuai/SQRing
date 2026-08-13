@@ -9,7 +9,7 @@ use std::{
 
 use hdrhistogram::Histogram;
 use monoio::{
-    buf::FixedBufferRegistry,
+    buf::{FixedBuf, FixedBufferRegistry, FixedIoStats},
     fs::File,
     io::{AsyncReadRent, AsyncWriteRentExt},
     net::TcpStream,
@@ -32,6 +32,7 @@ const FILE_ITERATIONS: usize = 10_000;
 const FILE_SYNC_ITERATIONS: usize = 200;
 const RESP_ITERATIONS: usize = 10_000;
 const BATCH: usize = 100;
+const WARMUP: usize = 100;
 
 fn main() -> ExitCode {
     match run() {
@@ -53,7 +54,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn run_benchmarks(directory: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let before = monoio::buf::fixed_io_stats();
     let registration_started = Instant::now();
     let file_buffers = FixedBufferRegistry::new(1, PAYLOAD_SIZE)?;
     let registration = registration_started.elapsed();
@@ -66,11 +66,6 @@ async fn run_benchmarks(directory: &Path) -> Result<serde_json::Value, Box<dyn s
     drop(file_buffers);
 
     let resp = resp_comparison(RESP_ITERATIONS).await?;
-    let after = monoio::buf::fixed_io_stats();
-    if after.fixed_writes <= before.fixed_writes || after.fixed_reads <= before.fixed_reads {
-        return Err("fixed-op counters did not prove registered I/O submissions".into());
-    }
-
     Ok(json!({
         "hardware": {
             "os": std::env::consts::OS,
@@ -80,18 +75,14 @@ async fn run_benchmarks(directory: &Path) -> Result<serde_json::Value, Box<dyn s
         "protocol": {
             "payload_bytes": PAYLOAD_SIZE,
             "batch_size": BATCH,
-            "alternating_batches": true,
+            "warmup_operations_per_variant": WARMUP,
+            "counterbalanced_batch_order": true,
             "registration_outside_steady_state": true,
         },
         "registration_us": registration.as_micros(),
         "wal_write_without_fdatasync": no_sync,
         "wal_write_with_fdatasync": with_sync,
         "resp_round_trip": resp,
-        "fixed_op_delta": {
-            "reads": after.fixed_reads - before.fixed_reads,
-            "writes": after.fixed_writes - before.fixed_writes,
-            "registrations": after.registrations - before.registrations,
-        }
     }))
 }
 
@@ -124,34 +115,46 @@ async fn file_comparison(
     let mut ordinary_offset = 0_u64;
     let mut fixed_offset = 0_u64;
 
+    for _ in 0..WARMUP {
+        let (returned, _) =
+            file_write_once(&ordinary_file, ordinary, ordinary_offset, sync_each).await?;
+        ordinary = returned;
+        ordinary_offset += PAYLOAD_SIZE as u64;
+        let (returned, _) =
+            fixed_file_write_once(&fixed_file, fixed_payload, fixed_offset, sync_each).await?;
+        fixed_payload = returned;
+        fixed_offset += PAYLOAD_SIZE as u64;
+    }
+    let before = monoio::buf::fixed_io_stats();
+
     for batch_start in (0..iterations).step_by(BATCH) {
         let batch_len = BATCH.min(iterations - batch_start);
-        for _ in 0..batch_len {
-            let started = Instant::now();
-            let (result, returned) = ordinary_file.write_all_at(ordinary, ordinary_offset).await;
-            ordinary = returned;
-            result?;
-            if sync_each {
-                ordinary_file.sync_data().await?;
+        let ordinary_first = (batch_start / BATCH).is_multiple_of(2);
+        for fixed in [!ordinary_first, ordinary_first] {
+            for _ in 0..batch_len {
+                if fixed {
+                    let (returned, elapsed) =
+                        fixed_file_write_once(&fixed_file, fixed_payload, fixed_offset, sync_each)
+                            .await?;
+                    fixed_payload = returned;
+                    fixed_total += elapsed;
+                    fixed_hist.record(elapsed.as_nanos().max(1) as u64)?;
+                    fixed_offset += PAYLOAD_SIZE as u64;
+                } else {
+                    let (returned, elapsed) =
+                        file_write_once(&ordinary_file, ordinary, ordinary_offset, sync_each)
+                            .await?;
+                    ordinary = returned;
+                    ordinary_total += elapsed;
+                    ordinary_hist.record(elapsed.as_nanos().max(1) as u64)?;
+                    ordinary_offset += PAYLOAD_SIZE as u64;
+                }
             }
-            let elapsed = started.elapsed();
-            ordinary_total += elapsed;
-            ordinary_hist.record(elapsed.as_nanos().max(1) as u64)?;
-            ordinary_offset += PAYLOAD_SIZE as u64;
         }
-        for _ in 0..batch_len {
-            let started = Instant::now();
-            let (result, returned) = fixed_file.write_all_at(fixed_payload, fixed_offset).await;
-            fixed_payload = returned;
-            result?;
-            if sync_each {
-                fixed_file.sync_data().await?;
-            }
-            let elapsed = started.elapsed();
-            fixed_total += elapsed;
-            fixed_hist.record(elapsed.as_nanos().max(1) as u64)?;
-            fixed_offset += PAYLOAD_SIZE as u64;
-        }
+    }
+    let after = monoio::buf::fixed_io_stats();
+    if after.fixed_writes <= before.fixed_writes {
+        return Err("WAL row did not submit WRITE_FIXED".into());
     }
     ordinary_file.sync_all().await?;
     fixed_file.sync_all().await?;
@@ -164,7 +167,39 @@ async fn file_comparison(
         fixed_total,
         &ordinary_hist,
         &fixed_hist,
+        before,
+        after,
     ))
+}
+
+async fn file_write_once(
+    file: &File,
+    buffer: Vec<u8>,
+    offset: u64,
+    sync_each: bool,
+) -> Result<(Vec<u8>, Duration), Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    let (result, buffer) = file.write_all_at(buffer, offset).await;
+    result?;
+    if sync_each {
+        file.sync_data().await?;
+    }
+    Ok((buffer, started.elapsed()))
+}
+
+async fn fixed_file_write_once(
+    file: &File,
+    buffer: FixedBuf,
+    offset: u64,
+    sync_each: bool,
+) -> Result<(FixedBuf, Duration), Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    let (result, buffer) = file.write_all_at(buffer, offset).await;
+    result?;
+    if sync_each {
+        file.sync_data().await?;
+    }
+    Ok((buffer, started.elapsed()))
 }
 
 async fn resp_comparison(
@@ -178,7 +213,7 @@ async fn resp_comparison(
             let (mut stream, _) = listener.accept()?;
             workers.push(thread::spawn(move || -> std::io::Result<()> {
                 let mut request = vec![0_u8; PAYLOAD_SIZE];
-                for _ in 0..iterations {
+                for _ in 0..iterations + WARMUP {
                     stream.read_exact(&mut request)?;
                     stream.write_all(b"+OK\r\n")?;
                 }
@@ -201,43 +236,53 @@ async fn resp_comparison(
     fixed_write.copy_from_slice(&vec![0x44; PAYLOAD_SIZE])?;
     let mut fixed_read = registry.acquire(1).unwrap();
     let mut ordinary_write = vec![0x44; PAYLOAD_SIZE];
-    let mut ordinary_read = vec![0_u8; 5];
+    let mut ordinary_read = vec![0_u8; PAYLOAD_SIZE];
     let mut ordinary_hist = Histogram::<u64>::new(3)?;
     let mut fixed_hist = Histogram::<u64>::new(3)?;
     let mut ordinary_total = Duration::ZERO;
     let mut fixed_total = Duration::ZERO;
 
+    for _ in 0..WARMUP {
+        let (write, read, _) =
+            resp_once_owned(&mut ordinary_stream, ordinary_write, ordinary_read).await?;
+        ordinary_write = write;
+        ordinary_read = read;
+        let (write, read, _) = resp_once_fixed(&mut fixed_stream, fixed_write, fixed_read).await?;
+        fixed_write = write;
+        fixed_read = read;
+    }
+    let before = monoio::buf::fixed_io_stats();
+
     for batch_start in (0..iterations).step_by(BATCH) {
         let batch_len = BATCH.min(iterations - batch_start);
-        for _ in 0..batch_len {
-            let started = Instant::now();
-            let (result, returned) = ordinary_stream.write_all(ordinary_write).await;
-            ordinary_write = returned;
-            result?;
-            let (result, returned) = ordinary_stream.read(ordinary_read).await;
-            ordinary_read = returned;
-            if result? != 5 {
-                return Err("short ordinary RESP benchmark read".into());
+        let ordinary_first = (batch_start / BATCH).is_multiple_of(2);
+        for fixed in [!ordinary_first, ordinary_first] {
+            for _ in 0..batch_len {
+                if fixed {
+                    let (write, read, elapsed) =
+                        resp_once_fixed(&mut fixed_stream, fixed_write, fixed_read).await?;
+                    fixed_write = write;
+                    fixed_read = read;
+                    fixed_total += elapsed;
+                    fixed_hist.record(elapsed.as_nanos().max(1) as u64)?;
+                } else {
+                    let (write, read, elapsed) =
+                        resp_once_owned(&mut ordinary_stream, ordinary_write, ordinary_read)
+                            .await?;
+                    ordinary_write = write;
+                    ordinary_read = read;
+                    ordinary_total += elapsed;
+                    ordinary_hist.record(elapsed.as_nanos().max(1) as u64)?;
+                }
             }
-            let elapsed = started.elapsed();
-            ordinary_total += elapsed;
-            ordinary_hist.record(elapsed.as_nanos().max(1) as u64)?;
         }
-        for _ in 0..batch_len {
-            let started = Instant::now();
-            let (result, returned) = fixed_stream.write_all(fixed_write).await;
-            fixed_write = returned;
-            result?;
-            fixed_read.clear();
-            let (result, returned) = fixed_stream.read(fixed_read).await;
-            fixed_read = returned;
-            if result? != 5 {
-                return Err("short fixed RESP benchmark read".into());
-            }
-            let elapsed = started.elapsed();
-            fixed_total += elapsed;
-            fixed_hist.record(elapsed.as_nanos().max(1) as u64)?;
-        }
+    }
+    let after = monoio::buf::fixed_io_stats();
+    if after.fixed_reads <= before.fixed_reads {
+        return Err("RESP row did not submit READ_FIXED".into());
+    }
+    if after.fixed_writes != before.fixed_writes {
+        return Err("RESP row unexpectedly used unsafe WRITE_FIXED socket sends".into());
     }
     drop(registry);
     drop(ordinary_stream);
@@ -250,7 +295,40 @@ async fn resp_comparison(
         fixed_total,
         &ordinary_hist,
         &fixed_hist,
+        before,
+        after,
     ))
+}
+
+async fn resp_once_owned(
+    stream: &mut TcpStream,
+    write: Vec<u8>,
+    read: Vec<u8>,
+) -> Result<(Vec<u8>, Vec<u8>, Duration), Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    let (result, write) = stream.write_all(write).await;
+    result?;
+    let (result, read) = stream.read(read).await;
+    if result? != 5 {
+        return Err("short ordinary RESP benchmark read".into());
+    }
+    Ok((write, read, started.elapsed()))
+}
+
+async fn resp_once_fixed(
+    stream: &mut TcpStream,
+    write: FixedBuf,
+    mut read: FixedBuf,
+) -> Result<(FixedBuf, FixedBuf, Duration), Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    let (result, write) = stream.write_all(write).await;
+    result?;
+    read.clear();
+    let (result, read) = stream.read(read).await;
+    if result? != 5 {
+        return Err("short fixed RESP benchmark read".into());
+    }
+    Ok((write, read, started.elapsed()))
 }
 
 fn comparison_json(
@@ -259,6 +337,8 @@ fn comparison_json(
     fixed: Duration,
     ordinary_hist: &Histogram<u64>,
     fixed_hist: &Histogram<u64>,
+    before: FixedIoStats,
+    after: FixedIoStats,
 ) -> serde_json::Value {
     let ordinary_ns = ordinary.as_nanos() as f64 / iterations as f64;
     let fixed_ns = fixed.as_nanos() as f64 / iterations as f64;
@@ -272,6 +352,10 @@ fn comparison_json(
         "fixed_ops_per_second": iterations as f64 / fixed.as_secs_f64(),
         "mean_latency_change_percent": (fixed_ns / ordinary_ns - 1.0) * 100.0,
         "throughput_change_percent": (ordinary.as_secs_f64() / fixed.as_secs_f64() - 1.0) * 100.0,
+        "fixed_op_delta": {
+            "reads": after.fixed_reads - before.fixed_reads,
+            "writes": after.fixed_writes - before.fixed_writes,
+        },
     })
 }
 

@@ -187,3 +187,62 @@ fn gateway_cli_accepts_a_real_streamable_http_upstream() {
         Some("Echo: cli-http")
     );
 }
+
+#[test]
+fn gateway_cli_recovers_native_memory_from_the_configured_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let args = vec![
+        "--gateway-upstream-stdio".into(),
+        "node".into(),
+        "--gateway-upstream-arg".into(),
+        everything_entrypoint(),
+        "--gateway-upstream-arg".into(),
+        "stdio".into(),
+        "--native-memory-dir".into(),
+        directory.path().display().to_string(),
+    ];
+
+    {
+        let gateway: Arc<dyn Upstream> =
+            Arc::new(StdioUpstream::spawn(binary(), &args, Duration::from_secs(10)).unwrap());
+        block_on(gateway.exchange(initialize())).unwrap();
+        block_on(gateway.exchange(json!({
+            "jsonrpc":"2.0","method":"notifications/initialized","params":{}
+        })))
+        .unwrap();
+        let recorded = block_on(gateway.exchange(json!({
+            "jsonrpc":"2.0","id":30,"method":"tools/call",
+            "params":{"name":"memory_record","arguments":{
+                "agent_id":"persistent-cli-agent","content":"survives restart"
+            }}
+        })))
+        .unwrap();
+        assert_eq!(
+            response(&recorded)
+                .pointer("/result/structuredContent/id")
+                .and_then(Value::as_u64),
+            Some(1)
+        );
+    }
+
+    let recovered: Arc<dyn Upstream> =
+        Arc::new(StdioUpstream::spawn(binary(), &args, Duration::from_secs(10)).unwrap());
+    block_on(recovered.exchange(initialize())).unwrap();
+    block_on(recovered.exchange(json!({
+        "jsonrpc":"2.0","method":"notifications/initialized","params":{}
+    })))
+    .unwrap();
+    let retrieved = block_on(recovered.exchange(json!({
+        "jsonrpc":"2.0","id":31,"method":"tools/call",
+        "params":{"name":"memory_retrieve","arguments":{
+            "agent_id":"persistent-cli-agent","limit":10
+        }}
+    })))
+    .unwrap();
+    assert_eq!(
+        response(&retrieved)
+            .pointer("/result/structuredContent/records/0/content")
+            .and_then(Value::as_str),
+        Some("survives restart")
+    );
+}

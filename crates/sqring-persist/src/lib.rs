@@ -6,6 +6,7 @@
 use std::{
     io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -14,8 +15,8 @@ use monoio::fs::{self, File, OpenOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqring_memory::{
-    CacheWrite, MemoryError, MemoryRecord, MemoryStore, MemoryStoreConfig, MemoryStoreImage,
-    RecordId, RecordInput, StoredCacheEntry, ToolCallCacheKey,
+    CacheLookup, CacheWrite, MemoryError, MemoryRecord, MemoryStore, MemoryStoreConfig,
+    MemoryStoreImage, RecordId, RecordInput, RetrievedRecord, StoredCacheEntry, ToolCallCacheKey,
 };
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -26,7 +27,14 @@ const FORMAT_VERSION: u16 = 1;
 const HEADER_LEN: usize = 8 + 2 + 4 + 8 + 4;
 const TRAILER_LEN: usize = 4;
 pub const MAX_FRAME_PAYLOAD: usize = 8 * 1024 * 1024;
+pub const MAX_SNAPSHOT_PAYLOAD: usize = 512 * 1024 * 1024;
 const WAL_FIXED_BUFFER_SIZE: usize = 64 * 1024;
+const AUTO_CHECKPOINT_WAL_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_WAL_FILE_BYTES: u64 =
+    AUTO_CHECKPOINT_WAL_BYTES + MAX_FRAME_PAYLOAD as u64 + HEADER_LEN as u64 + TRAILER_LEN as u64;
+const MAX_SNAPSHOT_FILE_BYTES: u64 =
+    MAX_SNAPSHOT_PAYLOAD as u64 + HEADER_LEN as u64 + TRAILER_LEN as u64;
+static NEXT_PERSISTENT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WalOperation {
@@ -70,11 +78,29 @@ struct SnapshotPayload {
     image: MemoryStoreImage,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize)]
+struct SnapshotPayloadRef<'a> {
+    sequence: u64,
+    image: &'a MemoryStoreImage,
+}
+
+/// An opaque snapshot captured by one specific [`PersistentMemory`] instance.
+///
+/// Plans are intentionally neither constructible nor cloneable by callers: a
+/// cut may be published at most once, and only by the instance that captured
+/// it. Use [`SnapshotPlan::sequence`] to observe its WAL cutoff.
+#[derive(Debug)]
 pub struct SnapshotPlan {
-    pub shard_id: u32,
-    pub sequence: u64,
-    pub image: MemoryStoreImage,
+    shard_id: u32,
+    instance_id: u64,
+    sequence: u64,
+    image: MemoryStoreImage,
+}
+
+impl SnapshotPlan {
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +134,16 @@ pub enum PersistError {
     DurationOutOfRange,
     #[error("snapshot plan belongs to shard {actual}, expected {expected}")]
     WrongSnapshotShard { expected: u32, actual: u32 },
+    #[error("snapshot plan belongs to another persistent-memory instance")]
+    WrongSnapshotInstance,
+    #[error("snapshot cutoff {plan} is older than already-published cutoff {published}")]
+    StaleSnapshotPlan { plan: u64, published: u64 },
+    #[error("snapshot cutoff {plan} is ahead of WAL sequence {current}")]
+    FutureSnapshotPlan { plan: u64, current: u64 },
+    #[error("native-memory snapshot requires {actual} bytes, limit is {limit} bytes")]
+    SnapshotCapacityExceeded { actual: usize, limit: usize },
+    #[error("WAL operation requires {actual} bytes, limit is {limit} bytes")]
+    WalOperationCapacityExceeded { actual: usize, limit: usize },
     #[error("persistent-state invariant failed after durable WAL append: {0}")]
     Invariant(String),
 }
@@ -124,6 +160,8 @@ pub struct PersistentMemory {
     wal: WalWriter,
     config: MemoryStoreConfig,
     directory: PathBuf,
+    instance_id: u64,
+    published_snapshot_sequence: Option<u64>,
 }
 
 impl PersistentMemory {
@@ -143,20 +181,23 @@ impl PersistentMemory {
         }
 
         let snapshot_path = snapshot_path(&directory, shard_id);
-        let snapshot = read_optional(&snapshot_path).await?;
-        let (mut store, snapshot_sequence) = match snapshot {
+        let snapshot = read_optional_bounded(&snapshot_path, MAX_SNAPSHOT_FILE_BYTES).await?;
+        let (mut store, snapshot_sequence, has_snapshot) = match snapshot {
             Some(bytes) => {
                 let payload = decode_snapshot(&bytes, shard_id)?;
                 (
                     MemoryStore::from_image(config.clone(), payload.image, now)?,
                     payload.sequence,
+                    true,
                 )
             }
-            None => (MemoryStore::new(config.clone())?, 0),
+            None => (MemoryStore::new(config.clone())?, 0, false),
         };
 
         let path = wal_path(&directory, shard_id);
-        let bytes = read_optional(&path).await?.unwrap_or_default();
+        let bytes = read_optional_bounded(&path, MAX_WAL_FILE_BYTES)
+            .await?
+            .unwrap_or_default();
         let first_sequence = wal_first_sequence(&bytes)?.unwrap_or_else(|| {
             snapshot_sequence
                 .checked_add(1)
@@ -181,14 +222,15 @@ impl PersistentMemory {
         // expiries. Re-importing at recovery time removes entries whose
         // deadline passed while the process was down and rebuilds hot state.
         let recovered_image = store.export_image_at(now);
-        store = MemoryStore::from_image(config.clone(), recovered_image, now)?;
-        if replay.discarded_tail {
-            rewrite_file_atomically(&path, &bytes[..replay.valid_len], false).await?;
-        }
         let last_sequence = replay
             .frames
             .last()
             .map_or(snapshot_sequence, |frame| frame.sequence);
+        ensure_snapshot_capacity(last_sequence, &recovered_image)?;
+        store = MemoryStore::from_image(config.clone(), recovered_image, now)?;
+        if replay.discarded_tail {
+            rewrite_file_atomically(&path, &bytes[..replay.valid_len], true).await?;
+        }
         let wal = WalWriter::open(path, shard_id, last_sequence, replay.valid_len as u64).await?;
 
         Ok(Self {
@@ -196,15 +238,13 @@ impl PersistentMemory {
             wal,
             config,
             directory,
+            instance_id: next_persistent_instance_id(),
+            published_snapshot_sequence: has_snapshot.then_some(snapshot_sequence),
         })
     }
 
     pub fn store(&self) -> &MemoryStore {
         &self.store
-    }
-
-    pub fn store_mut(&mut self) -> &mut MemoryStore {
-        &mut self.store
     }
 
     pub fn shard_id(&self) -> u32 {
@@ -217,6 +257,28 @@ impl PersistentMemory {
 
     pub fn next_record_id(&self) -> RecordId {
         self.store.next_record_id()
+    }
+
+    /// Reads episodic state without exposing a mutable WAL-bypass handle.
+    pub fn retrieve(
+        &mut self,
+        agent_id: &str,
+        query_vector: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<Vec<RetrievedRecord>, PersistError> {
+        self.store
+            .retrieve(agent_id, query_vector, limit)
+            .map_err(Into::into)
+    }
+
+    /// Reads the authoritative cache while preserving its normal expiry
+    /// cleanup, without exposing a mutable WAL-bypass handle.
+    pub fn cache_get_at(
+        &mut self,
+        key: &ToolCallCacheKey,
+        now: OffsetDateTime,
+    ) -> Result<CacheLookup, PersistError> {
+        self.store.cache_get_at(key, now).map_err(Into::into)
     }
 
     /// Whether this shard's WAL slab is registered with its io_uring instance.
@@ -294,12 +356,44 @@ impl PersistentMemory {
         operation: WalOperation,
         now: OffsetDateTime,
     ) -> Result<MutationResult, PersistError> {
+        self.commit_with_checkpoint_threshold(operation, now, AUTO_CHECKPOINT_WAL_BYTES)
+            .await
+    }
+
+    async fn commit_with_checkpoint_threshold(
+        &mut self,
+        operation: WalOperation,
+        now: OffsetDateTime,
+        checkpoint_threshold: u64,
+    ) -> Result<MutationResult, PersistError> {
         // The reference implementation is intentionally correctness-first:
         // validate the complete mutation against a reconstructed image before
         // making it durable. This ensures invalid requests never enter the WAL.
+        self.store.purge_expired_at(now);
         let image = self.store.export_image_at(now);
         let mut preflight = MemoryStore::from_image(self.config.clone(), image, now)?;
         let expected = apply_operation(&mut preflight, &operation)?;
+        let operation_bytes = serde_json::to_vec(&operation)?;
+        if operation_bytes.len() > MAX_FRAME_PAYLOAD {
+            return Err(PersistError::WalOperationCapacityExceeded {
+                actual: operation_bytes.len(),
+                limit: MAX_FRAME_PAYLOAD,
+            });
+        }
+        let next_sequence = self
+            .wal
+            .last_sequence
+            .checked_add(1)
+            .ok_or(PersistError::SequenceExhausted)?;
+        ensure_snapshot_capacity(next_sequence, &preflight.export_image_at(now))?;
+
+        // Checkpoint the already-acknowledged prefix before appending the new
+        // operation. A snapshot failure therefore cannot return an error for a
+        // mutation that was nevertheless durably appended and applied.
+        if self.wal.offset >= checkpoint_threshold {
+            let plan = self.begin_snapshot(now);
+            self.publish_snapshot(plan).await?;
+        }
 
         self.wal.append(&operation).await?;
         let actual = apply_operation(&mut self.store, &operation)
@@ -315,6 +409,7 @@ impl PersistentMemory {
     pub fn begin_snapshot(&self, now: OffsetDateTime) -> SnapshotPlan {
         SnapshotPlan {
             shard_id: self.wal.shard_id,
+            instance_id: self.instance_id,
             sequence: self.wal.last_sequence,
             image: self.store.export_image_at(now),
         }
@@ -327,6 +422,23 @@ impl PersistentMemory {
                 actual: plan.shard_id,
             });
         }
+        if plan.instance_id != self.instance_id {
+            return Err(PersistError::WrongSnapshotInstance);
+        }
+        if let Some(published) = self.published_snapshot_sequence {
+            if plan.sequence <= published {
+                return Err(PersistError::StaleSnapshotPlan {
+                    plan: plan.sequence,
+                    published,
+                });
+            }
+        }
+        if plan.sequence > self.wal.last_sequence {
+            return Err(PersistError::FutureSnapshotPlan {
+                plan: plan.sequence,
+                current: self.wal.last_sequence,
+            });
+        }
         let payload = SnapshotPayload {
             sequence: plan.sequence,
             image: plan.image,
@@ -335,6 +447,7 @@ impl PersistentMemory {
         let path = snapshot_path(&self.directory, self.wal.shard_id);
         rewrite_file_atomically(&path, &bytes, true).await?;
         self.wal.compact_after(plan.sequence).await?;
+        self.published_snapshot_sequence = Some(plan.sequence);
         Ok(())
     }
 }
@@ -361,6 +474,10 @@ impl WalWriter {
             .create(true)
             .open(&path)
             .await?;
+        if offset == 0 {
+            file.sync_all().await?;
+            sync_parent_directory(&path).await?;
+        }
         let fixed_buffers = FixedBufferRegistry::new(1, WAL_FIXED_BUFFER_SIZE)?;
         Ok(Self {
             file: Some(file),
@@ -404,9 +521,9 @@ impl WalWriter {
     }
 
     async fn compact_after(&mut self, cutoff: u64) -> Result<(), PersistError> {
-        let file = self.file.take().expect("open WAL file");
-        file.close().await?;
-        let bytes = read_optional(&self.path).await?.unwrap_or_default();
+        let bytes = read_optional_bounded(&self.path, MAX_WAL_FILE_BYTES)
+            .await?
+            .unwrap_or_default();
         let first_sequence = wal_first_sequence(&bytes)?.unwrap_or(cutoff.saturating_add(1));
         let replay = decode_wal(&bytes, self.shard_id, first_sequence)?;
         let mut suffix = Vec::new();
@@ -414,17 +531,23 @@ impl WalWriter {
             suffix.extend_from_slice(&encode_wal_frame(frame)?);
         }
         rewrite_file_atomically(&self.path, &suffix, true).await?;
+        let replacement = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(&self.path)
+            .await?;
+        let previous = self.file.replace(replacement).expect("open WAL file");
         self.offset = suffix.len() as u64;
-        self.file = Some(
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .open(&self.path)
-                .await?,
-        );
+        previous.close().await?;
         Ok(())
     }
+}
+
+fn next_persistent_instance_id() -> u64 {
+    let id = NEXT_PERSISTENT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
+    assert_ne!(id, 0, "persistent-memory instance ID space exhausted");
+    id
 }
 
 pub fn encode_wal_frame(frame: &WalFrame) -> Result<Vec<u8>, PersistError> {
@@ -477,7 +600,7 @@ pub fn decode_wal(
             });
         }
         let expected_crc = read_u32(remaining, HEADER_LEN + payload_len);
-        let actual_crc = crc32fast::hash(&remaining[8..HEADER_LEN + payload_len]);
+        let actual_crc = crc32c::crc32c(&remaining[8..HEADER_LEN + payload_len]);
         if expected_crc != actual_crc {
             if remaining.len() == frame_len {
                 return Ok(WalReplay {
@@ -495,9 +618,11 @@ pub fn decode_wal(
             operation,
         });
         offset += frame_len;
-        expected_sequence = expected_sequence
-            .checked_add(1)
-            .ok_or(PersistError::SequenceExhausted)?;
+        if offset < bytes.len() {
+            expected_sequence = expected_sequence
+                .checked_add(1)
+                .ok_or(PersistError::SequenceExhausted)?;
+        }
     }
     Ok(WalReplay {
         frames,
@@ -508,7 +633,50 @@ pub fn decode_wal(
 
 fn encode_snapshot(shard_id: u32, payload: &SnapshotPayload) -> Result<Vec<u8>, PersistError> {
     let body = serde_json::to_vec(payload)?;
-    encode_frame(SNAPSHOT_MAGIC, shard_id, payload.sequence, &body)
+    encode_frame_with_limit(
+        SNAPSHOT_MAGIC,
+        shard_id,
+        payload.sequence,
+        &body,
+        MAX_SNAPSHOT_PAYLOAD,
+    )
+}
+
+fn ensure_snapshot_capacity(sequence: u64, image: &MemoryStoreImage) -> Result<(), PersistError> {
+    ensure_snapshot_capacity_with_limit(sequence, image, MAX_SNAPSHOT_PAYLOAD)
+}
+
+fn ensure_snapshot_capacity_with_limit(
+    sequence: u64,
+    image: &MemoryStoreImage,
+    limit: usize,
+) -> Result<(), PersistError> {
+    #[derive(Default)]
+    struct ByteCounter(usize);
+
+    impl io::Write for ByteCounter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_add(bytes.len())
+                .ok_or_else(|| io::Error::other("serialized snapshot length overflow"))?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut counter = ByteCounter::default();
+    serde_json::to_writer(&mut counter, &SnapshotPayloadRef { sequence, image })?;
+    if counter.0 > limit {
+        return Err(PersistError::SnapshotCapacityExceeded {
+            actual: counter.0,
+            limit,
+        });
+    }
+    Ok(())
 }
 
 fn decode_snapshot(bytes: &[u8], expected_shard: u32) -> Result<SnapshotPayload, PersistError> {
@@ -529,13 +697,13 @@ fn decode_snapshot(bytes: &[u8], expected_shard: u32) -> Result<SnapshotPayload,
     }
     let sequence = read_u64(bytes, 14);
     let payload_len = read_u32(bytes, 22) as usize;
-    if payload_len > MAX_FRAME_PAYLOAD || bytes.len() != HEADER_LEN + payload_len + TRAILER_LEN {
+    if payload_len > MAX_SNAPSHOT_PAYLOAD || bytes.len() != HEADER_LEN + payload_len + TRAILER_LEN {
         return Err(PersistError::CorruptSnapshot(
             "snapshot length is invalid".to_owned(),
         ));
     }
     let expected_crc = read_u32(bytes, HEADER_LEN + payload_len);
-    let actual_crc = crc32fast::hash(&bytes[8..HEADER_LEN + payload_len]);
+    let actual_crc = crc32c::crc32c(&bytes[8..HEADER_LEN + payload_len]);
     if expected_crc != actual_crc {
         return Err(PersistError::CorruptSnapshot(
             "snapshot checksum mismatch".to_owned(),
@@ -557,7 +725,17 @@ fn encode_frame(
     sequence: u64,
     payload: &[u8],
 ) -> Result<Vec<u8>, PersistError> {
-    if payload.len() > MAX_FRAME_PAYLOAD {
+    encode_frame_with_limit(magic, shard_id, sequence, payload, MAX_FRAME_PAYLOAD)
+}
+
+fn encode_frame_with_limit(
+    magic: &[u8; 8],
+    shard_id: u32,
+    sequence: u64,
+    payload: &[u8],
+    limit: usize,
+) -> Result<Vec<u8>, PersistError> {
+    if payload.len() > limit {
         return Err(PersistError::CorruptWal {
             offset: 0,
             reason: "frame payload exceeds configured limit".to_owned(),
@@ -574,7 +752,7 @@ fn encode_frame(
     bytes.extend_from_slice(&sequence.to_le_bytes());
     bytes.extend_from_slice(&payload_len.to_le_bytes());
     bytes.extend_from_slice(payload);
-    let crc = crc32fast::hash(&bytes[8..]);
+    let crc = crc32c::crc32c(&bytes[8..]);
     bytes.extend_from_slice(&crc.to_le_bytes());
     Ok(bytes)
 }
@@ -621,12 +799,36 @@ fn apply_operation(
     }
 }
 
-async fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, PersistError> {
-    match fs::read(path).await {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
+async fn read_optional_bounded(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Option<Vec<u8>>, PersistError> {
+    let file = match OpenOptions::new().read(true).open(path).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let length = file.metadata().await?.len();
+    if length > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "persistent file {} is {length} bytes, limit is {max_bytes} bytes",
+                path.display()
+            ),
+        )
+        .into());
     }
+    let buffer_length = usize::try_from(length).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "persistent file length cannot be represented in memory",
+        )
+    })?;
+    let (result, bytes) = file.read_exact_at(vec![0_u8; buffer_length], 0).await;
+    result?;
+    file.close().await?;
+    Ok(Some(bytes))
 }
 
 async fn rewrite_file_atomically(
@@ -830,6 +1032,36 @@ mod tests {
         assert!(decode_wal(&oversized, 3, 1).is_err());
     }
 
+    #[test]
+    fn wal_replay_accepts_a_terminal_maximum_sequence() {
+        let frame = encode_wal_frame(&record_frame(u64::MAX, "last")).unwrap();
+        let replay = decode_wal(&frame, 3, u64::MAX).unwrap();
+        assert_eq!(replay.frames.len(), 1);
+        assert_eq!(replay.frames[0].sequence, u64::MAX);
+        assert!(!replay.discarded_tail);
+    }
+
+    #[test]
+    fn snapshot_capacity_guard_rejects_a_valid_oversized_goal_one_image() {
+        let mut store = MemoryStore::new(config()).unwrap();
+        store.record_at(input("large", None), instant(1)).unwrap();
+        let image = store.export_image_at(instant(1));
+        let encoded_len = serde_json::to_vec(&SnapshotPayloadRef {
+            sequence: 1,
+            image: &image,
+        })
+        .unwrap()
+        .len();
+        let error = ensure_snapshot_capacity_with_limit(1, &image, encoded_len - 1).unwrap_err();
+        assert!(matches!(
+            error,
+            PersistError::SnapshotCapacityExceeded {
+                actual,
+                limit
+            } if actual == encoded_len && limit == encoded_len - 1
+        ));
+    }
+
     proptest! {
         #[test]
         fn wal_frame_round_trips_arbitrary_bounded_record_text(
@@ -876,10 +1108,38 @@ mod tests {
             )
             .await
             .unwrap();
+        let deleted_key = key("delete-me");
+        persistent
+            .cache_put_at(
+                deleted_key.clone(),
+                json!({"stale": true}),
+                Duration::from_secs(100),
+                instant(12),
+            )
+            .await
+            .unwrap();
+        assert!(persistent
+            .cache_delete(deleted_key, instant(13))
+            .await
+            .unwrap());
         persistent
             .record_delete("agent-a", first.id, instant(13))
             .await
             .unwrap();
+        let expired_key = key("expired-before-delete");
+        persistent
+            .cache_put_at(
+                expired_key.clone(),
+                json!({"expired": true}),
+                Duration::from_secs(1),
+                instant(12),
+            )
+            .await
+            .unwrap();
+        assert!(!persistent
+            .cache_delete(expired_key, instant(14))
+            .await
+            .unwrap());
         let expected = persistent.store().export_image_at(instant(14));
         drop(persistent);
 
@@ -887,7 +1147,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(recovered.store().export_image_at(instant(14)), expected);
-        assert_eq!(recovered.last_sequence(), 4);
+        assert_eq!(recovered.last_sequence(), 8);
+    }
+
+    #[monoio::test_all]
+    async fn oversized_wal_operation_is_rejected_before_append_or_mutation() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut persistent = PersistentMemory::recover(config(), directory.path(), 17, instant(10))
+            .await
+            .unwrap();
+        let oversized = "x".repeat(MAX_FRAME_PAYLOAD + 1);
+        assert!(matches!(
+            persistent
+                .record_at(input(oversized, None), instant(11))
+                .await,
+            Err(PersistError::WalOperationCapacityExceeded { limit, .. })
+                if limit == MAX_FRAME_PAYLOAD
+        ));
+        assert_eq!(persistent.last_sequence(), 0);
+        assert_eq!(persistent.store().record_count(), 0);
+        assert_eq!(persistent.next_record_id(), 1);
+    }
+
+    #[monoio::test_all]
+    async fn oversized_persistent_file_is_rejected_before_body_allocation() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = wal_path(directory.path(), 18);
+        let file = std::fs::File::create(path).unwrap();
+        file.set_len(MAX_WAL_FILE_BYTES + 1).unwrap();
+        drop(file);
+
+        assert!(matches!(
+            PersistentMemory::recover(config(), directory.path(), 18, instant(10)).await,
+            Err(PersistError::Io(error)) if error.kind() == io::ErrorKind::InvalidData
+        ));
     }
 
     #[monoio::test_all]
@@ -905,11 +1198,13 @@ mod tests {
         let after = monoio::buf::fixed_io_stats();
 
         if native {
-            assert_eq!(after.registrations, before.registrations + 1);
+            assert!(after.registrations > before.registrations);
             assert!(after.fixed_writes > before.fixed_writes);
         } else {
-            assert_eq!(after.registrations, before.registrations);
-            assert_eq!(after.fixed_writes, before.fixed_writes);
+            // Counters are process-global and the test harness may run a
+            // separate io_uring variant concurrently. `native == false` is
+            // the per-runtime proof that this operation used legacy I/O.
+            assert!(!persistent.wal_uses_kernel_registered_buffers());
         }
     }
 
@@ -928,6 +1223,8 @@ mod tests {
             .await
             .unwrap();
         let plan = persistent.begin_snapshot(instant(12));
+        let plan_sequence = plan.sequence();
+        let plan_image = plan.image.clone();
 
         // These writes occur after capture and before snapshot publication.
         persistent
@@ -944,12 +1241,26 @@ mod tests {
             .await
             .unwrap();
         let final_image = persistent.store().export_image_at(instant(14));
-        persistent.publish_snapshot(plan.clone()).await.unwrap();
+        persistent.publish_snapshot(plan).await.unwrap();
 
         let snapshot_bytes = fs::read(snapshot_path(directory.path(), 9)).await.unwrap();
         let snapshot = decode_snapshot(&snapshot_bytes, 9).unwrap();
-        assert_eq!(snapshot.sequence, plan.sequence);
-        assert_eq!(snapshot.image, plan.image);
+        assert_eq!(snapshot.sequence, plan_sequence);
+        assert_eq!(snapshot.image, plan_image);
+
+        // Snapshot-only recovery must reproduce exactly the immutable prefix,
+        // independently of the post-capture WAL suffix in the source directory.
+        let snapshot_only = tempfile::tempdir().unwrap();
+        let (write_result, _) = fs::write(
+            snapshot_path(snapshot_only.path(), 9),
+            snapshot_bytes.clone(),
+        )
+        .await;
+        write_result.unwrap();
+        let prefix = PersistentMemory::recover(config(), snapshot_only.path(), 9, instant(14))
+            .await
+            .unwrap();
+        assert_eq!(prefix.store().export_image_at(instant(14)), plan_image);
 
         drop(persistent);
         let recovered = PersistentMemory::recover(config(), directory.path(), 9, instant(14))
@@ -968,5 +1279,105 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![3, 4]
         );
+    }
+
+    #[monoio::test_all]
+    async fn automatic_checkpoint_bounds_the_prefix_before_the_next_mutation() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut persistent = PersistentMemory::recover(config(), directory.path(), 19, instant(10))
+            .await
+            .unwrap();
+        persistent
+            .record_at(input("prefix", None), instant(11))
+            .await
+            .unwrap();
+        let second = WalOperation::Record {
+            expected_id: 2,
+            input: input("suffix", None),
+            created_at: instant(12),
+        };
+        assert!(matches!(
+            persistent
+                .commit_with_checkpoint_threshold(second, instant(12), 1)
+                .await
+                .unwrap(),
+            MutationResult::Record(MemoryRecord { id: 2, .. })
+        ));
+
+        let snapshot = decode_snapshot(
+            &fs::read(snapshot_path(directory.path(), 19)).await.unwrap(),
+            19,
+        )
+        .unwrap();
+        assert_eq!(snapshot.sequence, 1);
+        assert_eq!(snapshot.image.records.len(), 1);
+        let wal = fs::read(wal_path(directory.path(), 19)).await.unwrap();
+        let replay = decode_wal(&wal, 19, 2).unwrap();
+        assert_eq!(
+            replay
+                .frames
+                .iter()
+                .map(|frame| frame.sequence)
+                .collect::<Vec<_>>(),
+            vec![2]
+        );
+
+        drop(persistent);
+        let recovered = PersistentMemory::recover(config(), directory.path(), 19, instant(13))
+            .await
+            .unwrap();
+        assert_eq!(recovered.store().record_count(), 2);
+        assert_eq!(recovered.last_sequence(), 2);
+    }
+
+    #[monoio::test_all]
+    async fn snapshot_publication_rejects_stale_and_previous_instance_plans() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut persistent = PersistentMemory::recover(config(), directory.path(), 13, instant(10))
+            .await
+            .unwrap();
+        persistent
+            .record_at(input("first", None), instant(11))
+            .await
+            .unwrap();
+        let stale = persistent.begin_snapshot(instant(11));
+        persistent
+            .record_at(input("second", None), instant(12))
+            .await
+            .unwrap();
+        let duplicate_cut = persistent.begin_snapshot(instant(12));
+        let newest = persistent.begin_snapshot(instant(12));
+        assert_eq!(newest.sequence(), 2);
+        persistent.publish_snapshot(newest).await.unwrap();
+        assert!(matches!(
+            persistent.publish_snapshot(duplicate_cut).await,
+            Err(PersistError::StaleSnapshotPlan {
+                plan: 2,
+                published: 2
+            })
+        ));
+        assert!(matches!(
+            persistent.publish_snapshot(stale).await,
+            Err(PersistError::StaleSnapshotPlan {
+                plan: 1,
+                published: 2
+            })
+        ));
+
+        persistent
+            .record_at(input("third", None), instant(13))
+            .await
+            .unwrap();
+        let previous_instance = persistent.begin_snapshot(instant(13));
+        drop(persistent);
+
+        let mut recovered = PersistentMemory::recover(config(), directory.path(), 13, instant(14))
+            .await
+            .unwrap();
+        assert_eq!(
+            recovered.publish_snapshot(previous_instance).await,
+            Err(PersistError::WrongSnapshotInstance)
+        );
+        assert_eq!(recovered.store().record_count(), 3);
     }
 }

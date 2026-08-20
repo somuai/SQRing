@@ -12,6 +12,13 @@ has completed `fdatasync` and the mutation will be recovered after process
 may additionally apply one complete unacknowledged tail frame and discards an
 incomplete final frame.**
 
+The forced-io_uring 50-run SIGKILL evidence for Goal 6 was compiled against
+SQRing's checked-in Monoio 0.2.4 patch, not stock upstream Monoio. That run
+reported `io_uring-fixed`, proving its WAL used the patch's registered-buffer
+and `WriteFixed` path. The durability algorithm does not depend on fixed
+buffers, and CI also runs the same 50 cases with ordinary io_uring buffers and
+with the legacy drivers.
+
 This is a process-crash guarantee, not a claim about storage hardware surviving
 power loss. Snapshots are atomic per shard. A multi-shard snapshot is a vector
 of independently consistent shard cuts, not a cross-shard transaction.
@@ -91,14 +98,39 @@ request remains open as monoio-rs/monoio#38). Reusing a `Vec` would therefore be
 a false implementation. SQRing pins a narrowly scoped, reviewed Monoio patch
 that exposes driver-ID-bound registration and fixed file operations while
 retaining the existing owned-buffer API. A buffer from runtime generation A
-cannot submit or unregister against generation B. Every shard generation and
-the RESP client obtain their own slab; pool pressure falls back to an ordinary
-owned buffer instead of failing a command. WAL file writes use `WriteFixed`.
-RESP response reads use `ReadFixed`, while socket writes deliberately retain
-`SEND | MSG_NOSIGNAL`: `WriteFixed` on sockets cannot preserve Monoio's SIGPIPE
-suppression across the supported kernel range. Legacy mode uses the same slabs
-through ordinary operations. Counters distinguish fixed from ordinary
-submissions so allocation reuse cannot be mislabeled as registration.
+cannot submit or unregister against generation B. When the opt-in is enabled,
+every shard generation and the RESP client obtain their own slab; pool pressure
+falls back to an ordinary owned buffer instead of failing a command. WAL file
+writes use `WriteFixed`. RESP response reads use `ReadFixed`, while socket
+writes deliberately retain `SEND | MSG_NOSIGNAL`: `WriteFixed` on sockets
+cannot preserve Monoio's SIGPIPE suppression across the supported kernel range.
+Legacy mode uses the same slabs through ordinary operations. Counters
+distinguish fixed from ordinary submissions so allocation reuse cannot be
+mislabeled as registration.
+
+The patch is a workspace-wide Cargo path override, not a moving git
+dependency: `[patch.crates-io] monoio = { path = "third_party/monoio" }` and
+the `Cargo.lock` entry has no registry or git source. CI checks out one exact
+SQRing commit before both crash recovery and benchmarking, and both commands
+use `--locked`, so those jobs cannot resolve different Monoio revisions. The
+vendored base is crates.io Monoio
+0.2.4 (crate SHA-256
+`3bd0f8bcde87b1949f95338b547543fcab187bc7e7a5024247e359a5e828ba6a`,
+upstream source commit `f7827ddd54e0a6c7e9d1805109df041fd101994b`); the exact patch is therefore
+pinned by the checked-out SQRing tree, with its changes described in
+`third_party/monoio/SQRING_PATCH.md`.
+
+Registered buffers are **not the production default**. The three Goal 6 rows
+measured higher mean latency with fixed buffers, while the implementation also
+depends on an API absent upstream. Ordinary buffers are used unless the build
+explicitly enables `registered-buffers`; that opt-in is retained for the
+reproducible evidence harness and for a later workload that demonstrates a
+benefit. Because Cargo cannot conditionally apply a `[patch.crates-io]`
+override, default builds still compile the checked-in Monoio tree even though
+they do not register buffers or submit fixed opcodes. Thus the default removes
+the fork-dependent *runtime behavior*, but this repository cannot honestly
+claim zero fork source dependency while keeping the opt-in path in the same
+workspace.
 
 The registered-buffer benchmark warms both variants, counterbalances
 ordinary-first/fixed-first 100-operation batches, and uses identical

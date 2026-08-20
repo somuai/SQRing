@@ -10,6 +10,7 @@ default = ["fusion-runtime"]
 fusion-runtime = ["monoio/iouring", "monoio/legacy", "monoio/sync", "monoio/renameat"]
 io-uring-runtime = ["monoio/iouring", "monoio/sync", "monoio/renameat"]
 legacy-runtime = ["monoio/legacy", "monoio/sync", "monoio/renameat"]
+registered-buffers = []
 
 [dependencies]
 crc32c = "0.6.8"

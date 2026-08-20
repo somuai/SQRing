@@ -188,7 +188,14 @@ fn scripted_sigkill_recovery_passes_50_predeclared_randomized_runs_without_retri
 fn expected_ready_line() -> &'static str {
     #[cfg(feature = "io-uring-runtime")]
     {
-        "READY backend=io_uring-fixed shards=2"
+        #[cfg(feature = "registered-buffers")]
+        {
+            "READY backend=io_uring-fixed shards=2"
+        }
+        #[cfg(not(feature = "registered-buffers"))]
+        {
+            "READY backend=io_uring-ordinary shards=2"
+        }
     }
     #[cfg(all(not(feature = "io-uring-runtime"), feature = "legacy-runtime"))]
     {
@@ -211,7 +218,14 @@ fn expected_ready_line() -> &'static str {
     ))]
     {
         if monoio::utils::detect_uring() {
-            "READY backend=io_uring-fixed shards=2"
+            #[cfg(feature = "registered-buffers")]
+            {
+                "READY backend=io_uring-fixed shards=2"
+            }
+            #[cfg(not(feature = "registered-buffers"))]
+            {
+                "READY backend=io_uring-ordinary shards=2"
+            }
         } else {
             "READY backend=legacy shards=2"
         }

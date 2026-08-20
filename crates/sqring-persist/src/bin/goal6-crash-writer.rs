@@ -138,11 +138,7 @@ fn run_shard(
     runtime.block_on(async move {
         let start = OffsetDateTime::from_unix_timestamp(base_time)?;
         let mut memory = PersistentMemory::recover(config(), &directory, shard_id, start).await?;
-        let backend = if memory.wal_uses_kernel_registered_buffers() {
-            "io_uring-fixed"
-        } else {
-            "legacy"
-        };
+        let backend = selected_backend(memory.wal_uses_kernel_registered_buffers());
         ready_tx.send((shard_id, backend.to_owned()))?;
         initialized.wait();
 
@@ -158,6 +154,42 @@ fn run_shard(
             std::thread::sleep(Duration::from_micros(250));
         }
     })
+}
+
+fn selected_backend(registered: bool) -> &'static str {
+    if registered {
+        return "io_uring-fixed";
+    }
+    #[cfg(feature = "io-uring-runtime")]
+    {
+        "io_uring-ordinary"
+    }
+    #[cfg(all(not(feature = "io-uring-runtime"), feature = "legacy-runtime"))]
+    {
+        "legacy"
+    }
+    #[cfg(all(
+        not(feature = "io-uring-runtime"),
+        not(feature = "legacy-runtime"),
+        feature = "fusion-runtime",
+        target_os = "linux"
+    ))]
+    {
+        if monoio::utils::detect_uring() {
+            "io_uring-ordinary"
+        } else {
+            "legacy"
+        }
+    }
+    #[cfg(all(
+        not(feature = "io-uring-runtime"),
+        not(feature = "legacy-runtime"),
+        feature = "fusion-runtime",
+        not(target_os = "linux")
+    ))]
+    {
+        "legacy"
+    }
 }
 
 async fn apply_next(

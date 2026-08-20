@@ -14,6 +14,10 @@ members = [
 ]
 resolver = "2"
 
+[features]
+default = []
+registered-buffers = ["sqring-shard/registered-buffers"]
+
 [patch.crates-io]
 # Goal 6 pins a reviewed Monoio 0.2.4 extension for fixed registered buffers;
 # see docs/design/goal-6.md and third_party/monoio/SQRING_PATCH.md.

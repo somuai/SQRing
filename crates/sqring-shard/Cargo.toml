@@ -23,6 +23,7 @@ legacy-runtime = [
     "monoio/sync",
     "sqring-persist/legacy-runtime",
 ]
+registered-buffers = ["sqring-persist/registered-buffers"]
 
 [dependencies]
 core_affinity = "0.8.3"

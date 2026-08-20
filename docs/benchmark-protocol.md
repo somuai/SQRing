@@ -7,7 +7,8 @@ registered-buffer change required before those full-system measurements.
 ## Goal 6: registered buffers
 
 The reproducible harness is `goal6-buffer-bench` in `sqring-persist`. CI runs it
-in release mode with the compile-time forced `IoUringDriver`; it fails unless
+in release mode with the compile-time forced `IoUringDriver` and explicit
+`registered-buffers` feature; it fails unless
 kernel buffer registration succeeds, WAL rows advance `WriteFixed`, and the
 RESP row advances `ReadFixed`. RESP sends retain `SEND | MSG_NOSIGNAL` to avoid
 the socket `WriteFixed` SIGPIPE hazard. An ordinary owned buffer and a
@@ -38,5 +39,7 @@ counters prove that the measured paths submitted 10,000 `WriteFixed`
 operations in the first WAL row, 200 in the durable WAL row, and 10,000
 `ReadFixed` operations in the RESP row. Registered buffers were slower in all
 three rows on this runner; this is a negative result, not evidence of a
-performance benefit. The local Apple M4 Pro host exercises only the
+performance benefit. Accordingly, production builds use ordinary buffers by
+default; fixed buffers require the explicit `registered-buffers` build feature.
+The local Apple M4 Pro host exercises only the
 kqueue/legacy fallback and cannot supply a registered-buffer number.

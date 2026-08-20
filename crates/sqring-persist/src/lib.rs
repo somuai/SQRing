@@ -283,7 +283,10 @@ impl PersistentMemory {
 
     /// Whether this shard's WAL slab is registered with its io_uring instance.
     pub fn wal_uses_kernel_registered_buffers(&self) -> bool {
-        self.wal.fixed_buffers.is_kernel_registered()
+        self.wal
+            .fixed_buffers
+            .as_ref()
+            .is_some_and(FixedBufferRegistry::is_kernel_registered)
     }
 
     pub async fn record_at(
@@ -454,7 +457,7 @@ impl PersistentMemory {
 
 struct WalWriter {
     file: Option<File>,
-    fixed_buffers: FixedBufferRegistry,
+    fixed_buffers: Option<FixedBufferRegistry>,
     path: PathBuf,
     shard_id: u32,
     last_sequence: u64,
@@ -478,7 +481,10 @@ impl WalWriter {
             file.sync_all().await?;
             sync_parent_directory(&path).await?;
         }
-        let fixed_buffers = FixedBufferRegistry::new(1, WAL_FIXED_BUFFER_SIZE)?;
+        #[cfg(feature = "registered-buffers")]
+        let fixed_buffers = Some(FixedBufferRegistry::new(1, WAL_FIXED_BUFFER_SIZE)?);
+        #[cfg(not(feature = "registered-buffers"))]
+        let fixed_buffers = None;
         Ok(Self {
             file: Some(file),
             fixed_buffers,
@@ -502,10 +508,11 @@ impl WalWriter {
         let bytes = encode_wal_frame(&frame)?;
         let file = self.file.as_ref().expect("open WAL file");
         let written_len = bytes.len();
-        if written_len <= WAL_FIXED_BUFFER_SIZE {
+        if written_len <= WAL_FIXED_BUFFER_SIZE && self.fixed_buffers.is_some() {
             let mut fixed = self
                 .fixed_buffers
-                .acquire(0)
+                .as_ref()
+                .and_then(|registry| registry.acquire(0))
                 .expect("serialized shard writes cannot overlap their fixed buffer");
             fixed.copy_from_slice(&bytes)?;
             let (result, _) = file.write_all_at(fixed, self.offset).await;
@@ -1192,7 +1199,7 @@ mod tests {
     #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
     #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
     #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
-    async fn wal_fixed_buffer_status_and_counters_match_the_selected_driver() {
+    async fn wal_buffer_mode_and_counters_match_the_selected_build() {
         let directory = tempfile::tempdir().unwrap();
         let before = monoio::buf::fixed_io_stats();
         let mut persistent = PersistentMemory::recover(config(), directory.path(), 11, instant(10))
@@ -1205,13 +1212,17 @@ mod tests {
             .unwrap();
         let after = monoio::buf::fixed_io_stats();
 
+        #[cfg(not(feature = "registered-buffers"))]
+        assert!(!native, "ordinary buffers must be the build default");
+
         if native {
             assert!(after.registrations > before.registrations);
             assert!(after.fixed_writes > before.fixed_writes);
         } else {
             // Counters are process-global and the test harness may run a
             // separate io_uring variant concurrently. `native == false` is
-            // the per-runtime proof that this operation used legacy I/O.
+            // the per-instance proof that this operation did not use fixed
+            // I/O (either the ordinary-buffer default or a legacy driver).
             assert!(!persistent.wal_uses_kernel_registered_buffers());
         }
     }

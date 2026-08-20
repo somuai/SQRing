@@ -4,18 +4,24 @@ use monoio::io::{AsyncReadRent, AsyncWriteRentExt};
 use monoio::net::TcpStream;
 
 const RESP_FIXED_BUFFER_SIZE: usize = 16 * 1024;
+#[cfg(feature = "registered-buffers")]
 const RESP_SHARED_BUFFER_COUNT: u16 = 64;
 
 pub struct RespClient {
     stream: TcpStream,
-    fixed_buffers: FixedBufferRegistry,
+    fixed_buffers: Option<FixedBufferRegistry>,
 }
 
 impl RespClient {
     pub async fn connect(addr: &str) -> Result<Self> {
         let stream = TcpStream::connect(addr).await?;
-        let fixed_buffers =
-            FixedBufferRegistry::shared(RESP_SHARED_BUFFER_COUNT, RESP_FIXED_BUFFER_SIZE)?;
+        #[cfg(feature = "registered-buffers")]
+        let fixed_buffers = Some(FixedBufferRegistry::shared(
+            RESP_SHARED_BUFFER_COUNT,
+            RESP_FIXED_BUFFER_SIZE,
+        )?);
+        #[cfg(not(feature = "registered-buffers"))]
+        let fixed_buffers = None;
         Ok(Self {
             stream,
             fixed_buffers,
@@ -30,7 +36,11 @@ impl RespClient {
 
         let command = cmd.into_bytes();
         if command.len() <= RESP_FIXED_BUFFER_SIZE {
-            if let Some(mut write_buf) = self.fixed_buffers.acquire_any() {
+            if let Some(mut write_buf) = self
+                .fixed_buffers
+                .as_ref()
+                .and_then(FixedBufferRegistry::acquire_any)
+            {
                 write_buf.copy_from_slice(&command)?;
                 let (result, _) = self.stream.write_all(write_buf).await;
                 result?;
@@ -45,7 +55,11 @@ impl RespClient {
             result?;
         }
 
-        let response = if let Some(mut read_buf) = self.fixed_buffers.acquire_any() {
+        let response = if let Some(mut read_buf) = self
+            .fixed_buffers
+            .as_ref()
+            .and_then(FixedBufferRegistry::acquire_any)
+        {
             read_buf.clear();
             let (result, read_buf) = self.stream.read(read_buf).await;
             let n = result?;
@@ -68,7 +82,9 @@ impl RespClient {
 
     #[cfg(test)]
     fn uses_kernel_registered_buffers(&self) -> bool {
-        self.fixed_buffers.is_kernel_registered()
+        self.fixed_buffers
+            .as_ref()
+            .is_some_and(FixedBufferRegistry::is_kernel_registered)
     }
 
     pub async fn set(&mut self, key: &str, value: &str) -> Result<String> {
@@ -128,6 +144,7 @@ mod tests {
         thread,
     };
 
+    #[cfg(feature = "registered-buffers")]
     #[monoio::test_all]
     async fn resp_client_uses_fixed_ops_only_on_the_io_uring_path() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -161,6 +178,7 @@ mod tests {
         server.join().unwrap();
     }
 
+    #[cfg(feature = "registered-buffers")]
     #[monoio::test_all]
     async fn resp_pool_exhaustion_falls_back_to_owned_buffers() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -176,8 +194,9 @@ mod tests {
         });
 
         let mut client = RespClient::connect(&address.to_string()).await.unwrap();
+        let registry = client.fixed_buffers.as_ref().unwrap();
         let held = (0..RESP_SHARED_BUFFER_COUNT)
-            .map(|index| client.fixed_buffers.acquire(index).unwrap())
+            .map(|index| registry.acquire(index).unwrap())
             .collect::<Vec<_>>();
         assert_eq!(client.set("agent", "value").await.unwrap(), "OK");
         drop(held);
@@ -185,6 +204,7 @@ mod tests {
         server.join().unwrap();
     }
 
+    #[cfg(feature = "registered-buffers")]
     #[test]
     fn fixed_buffer_tables_cannot_cross_sequential_runtime_instances() {
         use monoio::buf::IoBuf;
@@ -216,5 +236,27 @@ mod tests {
             drop(first_buffer);
             drop(first_registry);
         });
+    }
+
+    #[cfg(not(feature = "registered-buffers"))]
+    #[monoio::test_all]
+    async fn ordinary_buffers_are_the_default() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 128];
+            let read = stream.read(&mut request).unwrap();
+            assert!(std::str::from_utf8(&request[..read])
+                .unwrap()
+                .contains("SET"));
+            stream.write_all(b"+OK\r\n").unwrap();
+        });
+
+        let mut client = RespClient::connect(&address.to_string()).await.unwrap();
+        assert!(!client.uses_kernel_registered_buffers());
+        assert_eq!(client.set("agent", "value").await.unwrap(), "OK");
+        drop(client);
+        server.join().unwrap();
     }
 }

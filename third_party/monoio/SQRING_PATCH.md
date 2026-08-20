@@ -3,6 +3,11 @@
 This directory is the unmodified crates.io release of Monoio 0.2.4 except for
 small, source-reviewed additions required by SQRing Goal 6:
 
+- crates.io archive SHA-256:
+  `3bd0f8bcde87b1949f95338b547543fcab187bc7e7a5024247e359a5e828ba6a`;
+- packaged upstream source commit:
+  `f7827ddd54e0a6c7e9d1805109df041fd101994b`.
+
 1. correct the independent `renameat` feature's missing `Op` import;
 2. remove an obsolete `#[must_use]` attribute on the `Default` trait impl that
    is rejected by the workspace's warnings-as-errors gate;
@@ -23,3 +28,10 @@ The public owned-buffer API remains the ownership boundary. The additions are
 kept here because upstream issue monoio-rs/monoio#38 remains open and stock
 Monoio has no public fixed-buffer API. The original license files and source
 history metadata shipped in the crate are retained.
+
+SQRing selects ordinary buffers by default. The patched registration and fixed
+operations are activated only by the workspace's explicit
+`registered-buffers` feature. Cargo's path override is workspace-wide, so even
+an ordinary-buffer build compiles this checked-in source tree; the runtime path
+is non-default, but the source dependency remains until the API is upstreamed
+or the opt-in implementation is removed.

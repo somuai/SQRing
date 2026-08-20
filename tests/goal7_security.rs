@@ -21,7 +21,7 @@ fn serial_test_guard() -> std::sync::MutexGuard<'static, ()> {
 #[test]
 fn real_disallowed_nop_is_rejected_before_kernel_submission() {
     let _guard = serial_test_guard();
-    let runtime = monoio::RuntimeBuilder::<monoio::IoUringDriver>::new()
+    let mut runtime = monoio::RuntimeBuilder::<monoio::IoUringDriver>::new()
         .build()
         .expect("forced io_uring runtime with restrictions should start");
 
@@ -56,7 +56,7 @@ fn real_disallowed_nop_is_rejected_before_kernel_submission() {
 #[test]
 fn restricted_kernel_ring_rejects_an_application_guard_bypass() {
     let _guard = serial_test_guard();
-    let runtime = monoio::RuntimeBuilder::<monoio::IoUringDriver>::new()
+    let mut runtime = monoio::RuntimeBuilder::<monoio::IoUringDriver>::new()
         .build()
         .expect("forced io_uring runtime with restrictions should start");
 

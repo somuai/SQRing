@@ -165,6 +165,48 @@ The adversarial NOP and policy-counter APIs exist only under the dedicated
 Normal and production builds contain the guard and kernel restrictions but do
 not expose a callable bypass or pay a per-operation statistics increment.
 
+## Goal 3 sweep anomaly investigation
+
+The preliminary 7,999/8,000 run on 2026-08-21 did contain the Goal 7 source
+changes, but it ran on macOS. The SQE guard is compiled only with Monoio's
+Linux `iouring` implementation; this process used `LegacyDriver`/kqueue, so no
+guard check executed in the failed connection's path. The historical harness
+retained only the aggregate count, collapsing non-200 responses and every I/O
+error into the same counter, so the exact error for that one connection cannot
+be reconstructed.
+
+The investigation first made diagnostics bounded and explicit: the first 16
+failures now retain their phase, `io::ErrorKind`, and message. Ten predeclared
+runs of that original harness produced 7 complete passes and 3 failures. The
+failures were 140 `EADDRNOTAVAIL` errors at N=8,000 during `tools/list`, six
+connection resets at N=2,000 during `tools/list`, and seven connection resets
+at N=8,000 during initialization. No failed trial was retried or removed from
+that count.
+
+This established a host/harness cause. The original full sweep opened 30,220
+client connections toward one destination, while this host's ephemeral range
+is only 49,152–65,535 (16,384 ports), `net.inet.tcp.msl` is 15 seconds, and
+`kern.ipc.somaxconn` is 128. `EADDRNOTAVAIL` is a client-side port-allocation
+failure before any SQRing SQE policy could inspect an operation; the reset
+bursts were produced while the harness also synchronized thousands of fresh
+connection attempts against that bounded listen queue. Two intermediate
+harness revisions were rejected rather than reported as fixes: one still
+passed only 7/10, and one that removed the second per-client connection but
+retained the synchronized SYN burst passed only 5/10. A later preconnected
+revision passed 9/10 but still launched connection setup concurrently; its one
+failure was 28 resets at N=8,000.
+
+The accepted harness now creates one valid MCP session outside the measured
+region, establishes all N real client sockets before synchronization, then
+starts N concurrent `tools/list` requests. It uses a fresh destination at each
+level and retains bounded error details. Ten predeclared, immediately
+consecutive runs on the current Goal 7 checkout passed **10/10**, including
+**80,000/80,000** requests at N=8,000. These macOS runs exercise the required
+legacy/kqueue path, not the Linux SQE guard. CI therefore has a separate set of
+ten fixed Linux trials with `SQRING_ASSERT_IO_URING_SWEEP=1`; the test fails
+before starting unless the exact current capability probe selects
+`IoUringDriver`, preventing Fusion fallback from hiding a guard-path failure.
+
 ## Honest positioning
 
 Dragonfly remains the relevant thread-per-core, io_uring-backed engine prior

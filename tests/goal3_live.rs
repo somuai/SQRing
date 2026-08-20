@@ -46,6 +46,13 @@ struct SweepResult {
     p50: Duration,
     p95: Duration,
     p99: Duration,
+    failure_details: Vec<SweepFailure>,
+}
+
+#[derive(Debug)]
+struct SweepFailure {
+    phase: &'static str,
+    detail: String,
 }
 
 #[test]
@@ -267,10 +274,28 @@ fn idle_sse_connection_is_closed_after_the_bounded_lifetime() {
 #[test]
 fn live_server_concurrency_sweep_uses_real_tcp_clients() {
     let _guard = integration_test_lock();
-    let server = start_http_server();
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("SQRING_ASSERT_IO_URING_SWEEP").is_some() {
+        assert_eq!(
+            monoio::utils::uring_capability(),
+            monoio::utils::UringCapability::Available,
+            "the guarded Linux sweep must exercise IoUringDriver, not FusionDriver fallback"
+        );
+    }
     let mut results = Vec::new();
     for connections in [10, 100, 1000, 2000, 4000, 8000] {
+        // Use a fresh destination port at each level. The original harness
+        // opened two TCP connections per client and accumulated 30,220
+        // connections in one destination tuple; that exceeds macOS's default
+        // 16,384-port ephemeral range independently of server behavior.
+        let server = start_http_server();
         let result = block_on(run_sweep(&server.addr, connections));
+        for failure in &result.failure_details {
+            eprintln!(
+                "Goal 3 live HTTP sweep failure: N={} phase={} detail={}",
+                result.connections, failure.phase, failure.detail
+            );
+        }
         assert_eq!(
             result.failures, 0,
             "sweep at N={connections} failed: {result:?}"
@@ -389,42 +414,78 @@ fn json_error_code(response: &RawResponse) -> i64 {
 }
 
 async fn run_sweep(addr: &str, connections: usize) -> SweepResult {
+    // Establish one valid MCP session outside the measured region, then drive
+    // N concurrent tool calls through N real TCP connections. The previous
+    // harness initialized a separate session per client, consuming 2*N client
+    // ports even though initialization latency was excluded from the result.
+    let initialized = http_post(addr, INITIALIZE_HTTP, None)
+        .await
+        .expect("create the sweep's shared MCP session");
+    assert_eq!(initialized.status, 200, "sweep initialization failed");
+    let session_id = session_id(&initialized);
+
+    let mut streams = Vec::with_capacity(connections);
+    for _ in 0..connections {
+        match TcpStream::connect(addr).await {
+            Ok(stream) => streams.push(stream),
+            Err(error) => {
+                return SweepResult {
+                    connections,
+                    successes: 0,
+                    failures: connections,
+                    elapsed: Duration::ZERO,
+                    p50: Duration::ZERO,
+                    p95: Duration::ZERO,
+                    p99: Duration::ZERO,
+                    failure_details: vec![SweepFailure {
+                        phase: "connection setup",
+                        detail: format!("{:?}: {error}", error.kind()),
+                    }],
+                };
+            }
+        }
+    }
+
     let barrier = std::sync::Arc::new(Barrier::new(connections));
     let started = Instant::now();
     let mut tasks = JoinSet::new();
-
-    for _ in 0..connections {
+    for stream in streams {
         let addr = addr.to_string();
         let barrier = barrier.clone();
+        let session_id = session_id.clone();
         tasks.spawn(async move {
-            let initialized = http_post(&addr, INITIALIZE_HTTP, None).await;
             barrier.wait().await;
             let request_started = Instant::now();
-            let result = match initialized {
-                Ok(response) if response.status == 200 => {
-                    let session_id = session_id(&response);
-                    http_post(&addr, TOOLS_LIST, Some(&session_id)).await
-                }
-                Ok(response) => Err(io::Error::other(format!(
-                    "initialize returned HTTP {}",
-                    response.status
-                ))),
-                Err(error) => Err(error),
+            let result = http_post_on_stream(stream, &addr, TOOLS_LIST, Some(&session_id)).await;
+            let result = match result {
+                Ok(response) if response.status == 200 => Ok(()),
+                Ok(response) => Err(SweepFailure {
+                    phase: "tools/list status",
+                    detail: format!("HTTP {}", response.status),
+                }),
+                Err(error) => Err(SweepFailure {
+                    phase: "tools/list transport",
+                    detail: format!("{:?}: {error}", error.kind()),
+                }),
             };
-            (
-                request_started.elapsed(),
-                result.map(|response| response.status == 200),
-            )
+            (request_started.elapsed(), result)
         });
     }
 
     let mut latencies = Vec::with_capacity(connections);
     let mut failures = 0;
+    let mut failure_details = Vec::new();
     while let Some(result) = tasks.join_next().await {
         let (latency, result) = result.expect("client task did not panic");
         match result {
-            Ok(true) => latencies.push(latency),
-            Ok(false) | Err(_) => failures += 1,
+            Ok(()) => latencies.push(latency),
+            Err(failure) => {
+                failures += 1;
+                // Keep diagnostics bounded even if a large sweep fails broadly.
+                if failure_details.len() < 16 {
+                    failure_details.push(failure);
+                }
+            }
         }
     }
     latencies.sort_unstable();
@@ -438,10 +499,21 @@ async fn run_sweep(addr: &str, connections: usize) -> SweepResult {
         p50: percentile(&latencies, 0.50),
         p95: percentile(&latencies, 0.95),
         p99: percentile(&latencies, 0.99),
+        failure_details,
     }
 }
 
 async fn http_post(addr: &str, body: &str, session_id: Option<&str>) -> io::Result<RawResponse> {
+    let stream = TcpStream::connect(addr).await?;
+    http_post_on_stream(stream, addr, body, session_id).await
+}
+
+async fn http_post_on_stream(
+    stream: TcpStream,
+    addr: &str,
+    body: &str,
+    session_id: Option<&str>,
+) -> io::Result<RawResponse> {
     let mut headers = vec![
         ("Accept", "application/json, text/event-stream"),
         ("Content-Type", "application/json"),
@@ -449,7 +521,7 @@ async fn http_post(addr: &str, body: &str, session_id: Option<&str>) -> io::Resu
     if let Some(session_id) = session_id {
         headers.push(("Mcp-Session-Id", session_id));
     }
-    http_request(addr, "POST", &headers, body.as_bytes()).await
+    http_request_on_stream(stream, addr, "POST", &headers, body.as_bytes()).await
 }
 
 async fn http_request(
@@ -458,7 +530,17 @@ async fn http_request(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> io::Result<RawResponse> {
-    let mut stream = TcpStream::connect(addr).await?;
+    let stream = TcpStream::connect(addr).await?;
+    http_request_on_stream(stream, addr, method, headers, body).await
+}
+
+async fn http_request_on_stream(
+    mut stream: TcpStream,
+    addr: &str,
+    method: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> io::Result<RawResponse> {
     let mut request = format!(
         "{method} /mcp HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
         body.len()

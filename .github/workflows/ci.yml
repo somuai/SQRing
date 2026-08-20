@@ -42,6 +42,27 @@ jobs:
         run: >-
           cargo test --locked --workspace --all-targets
           --features iouring-mcp-redis/registered-buffers -- --test-threads=1
+      - name: Goal 7 guarded io_uring concurrency sweep (10 fixed trials)
+        if: runner.os == 'Linux'
+        env:
+          SQRING_ASSERT_IO_URING_SWEEP: "1"
+        run: |
+          trial_passes=0
+          trial_failures=0
+          for trial in $(seq 1 10); do
+            echo "GOAL7_IO_URING_SWEEP_TRIAL ${trial}/10 BEGIN"
+            if cargo test --locked --features registered-buffers \
+              --test goal3_live live_server_concurrency_sweep_uses_real_tcp_clients \
+              -- --nocapture --test-threads=1; then
+              trial_passes=$((trial_passes + 1))
+              echo "GOAL7_IO_URING_SWEEP_TRIAL ${trial}/10 PASS"
+            else
+              trial_failures=$((trial_failures + 1))
+              echo "GOAL7_IO_URING_SWEEP_TRIAL ${trial}/10 FAIL"
+            fi
+          done
+          echo "GOAL7_IO_URING_SWEEP_SUMMARY passes=${trial_passes} failures=${trial_failures}"
+          test "$trial_failures" -eq 0
       - name: sqring-shard io_uring parity
         if: runner.os == 'Linux'
         run: cargo test -p sqring-shard --no-default-features --features io-uring-runtime

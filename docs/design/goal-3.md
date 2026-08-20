@@ -111,10 +111,10 @@ the stdio line parser and HTTP body parser; and release of the SSE lease after
 an idle stream's bounded lifetime. Each parser corpus contains arbitrary bytes
 and single-byte corruptions of a near-valid JSON-RPC envelope. Each of the four
 property cases runs 512 generated inputs and accepts only a parsed value or a
-finite clean parse error. The load sweep issues actual initialized HTTP
-sessions at N = 10, 100, 1000, then increasing ceiling candidates, recording
-elapsed time, success/error counts, and p50/p95/p99 client-observed latency.
-The resulting degradation point is recorded only after the live run.
+finite clean parse error. The load sweep issues real HTTP `tools/list` requests
+at N = 10, 100, 1000, then increasing ceiling candidates, recording elapsed
+time, success/error counts, and p50/p95/p99 client-observed latency. The
+resulting degradation point is recorded only after the live run.
 
 ## Measured live sweep
 
@@ -150,6 +150,15 @@ errors at every level, with p99 ranging from 526.078–531.629 ms at 4,000 and
 from 1,057.882–1,105.837 ms at 8,000. It confirms the recorded threshold while
 also showing why these are run-specific observations rather than a general
 capacity promise.
+
+Those rows preserve the original Goal 3 measurement and methodology. During
+Goal 7's repeated-regression investigation, the harness was corrected to
+separate host TCP setup limits from server request concurrency: it now creates
+one valid shared session, establishes N real sockets before the measured
+barrier, and then issues N simultaneous `tools/list` requests. A fresh server
+destination is used at each N. The correction does not retroactively replace
+the table above with faster, non-comparable timings; its repeated-run evidence
+and the reason for the change are recorded in `goal-7.md`.
 
 Final verification on the same checkout passed `cargo build --workspace
 --all-targets`, `cargo test --workspace --all-targets --no-fail-fast`,

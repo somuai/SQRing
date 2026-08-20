@@ -15,7 +15,7 @@ pub(crate) mod thread;
 #[cfg(feature = "legacy")]
 mod legacy;
 #[cfg(all(target_os = "linux", feature = "iouring"))]
-mod uring;
+pub(crate) mod uring;
 
 mod util;
 
@@ -251,6 +251,16 @@ pub(crate) fn register_fixed_buffers(bufs: &[libc::iovec]) -> io::Result<FixedBu
                     native: false,
                 });
             }
+            if self::uring::security::validate_register(
+                self::uring::security::REGISTER_BUFFERS,
+            )
+            .is_err()
+            {
+                return Ok(FixedBufferRegistration {
+                    driver_id: inner.driver_id,
+                    native: false,
+                });
+            }
             if unsafe { inner.uring.submitter().register_buffers(bufs) }.is_err() {
                 // Runtime selection already established that io_uring itself is
                 // usable. A later table-registration failure must not make the
@@ -293,6 +303,9 @@ pub(crate) fn unregister_fixed_buffers(owner_driver_id: u64) -> io::Result<()> {
                 ));
             }
             if inner.fixed_buffers_registered {
+                self::uring::security::validate_register(
+                    self::uring::security::UNREGISTER_BUFFERS,
+                )?;
                 inner.uring.submitter().unregister_buffers()?;
                 inner.fixed_buffers_registered = false;
             }

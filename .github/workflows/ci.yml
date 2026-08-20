@@ -27,6 +27,21 @@ jobs:
         run: npm ci --ignore-scripts
       - run: cargo build --workspace --all-targets
       - run: cargo test --workspace --all-targets
+      - name: Goal 7 restricted SQE policy and seccomp fallback (ordinary buffers)
+        if: runner.os == 'Linux'
+        run: >-
+          cargo test --locked --features goal7-security-test
+          --test goal7_security -- --nocapture --test-threads=1
+      - name: Goal 7 restricted SQE policy and seccomp fallback (registered buffers)
+        if: runner.os == 'Linux'
+        run: >-
+          cargo test --locked --features registered-buffers,goal7-security-test
+          --test goal7_security -- --nocapture --test-threads=1
+      - name: Goal 7 full registered-buffer regression suite
+        if: runner.os == 'Linux'
+        run: >-
+          cargo test --locked --workspace --all-targets
+          --features iouring-mcp-redis/registered-buffers -- --test-threads=1
       - name: sqring-shard io_uring parity
         if: runner.os == 'Linux'
         run: cargo test -p sqring-shard --no-default-features --features io-uring-runtime

@@ -86,6 +86,15 @@ impl<T: IoBufMut> OpAble for Read<T> {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8 {
+        if self.buf.fixed_index().is_some() {
+            opcode::ReadFixed::CODE
+        } else {
+            opcode::Read::CODE
+        }
+    }
+
     #[cfg(any(feature = "legacy", feature = "poll-io"))]
     #[inline]
     fn legacy_interest(&self) -> Option<(Direction, usize)> {
@@ -179,6 +188,11 @@ impl<T: IoVecBufMut> OpAble for ReadVec<T> {
         let ptr = self.buf_vec.write_iovec_ptr() as _;
         let len = self.buf_vec.write_iovec_len() as _;
         opcode::Readv::new(types::Fd(self.fd.raw_fd()), ptr, len).build()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8 {
+        opcode::Readv::CODE
     }
 
     #[cfg(any(feature = "legacy", feature = "poll-io"))]

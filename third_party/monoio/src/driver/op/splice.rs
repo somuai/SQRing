@@ -72,6 +72,11 @@ impl OpAble for Splice {
         .build()
     }
 
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8 {
+        opcode::Splice::CODE
+    }
+
     #[cfg(all(unix, feature = "legacy"))]
     #[inline]
     fn legacy_interest(&self) -> Option<(Direction, usize)> {

@@ -1,7 +1,7 @@
 # SQRing's Monoio 0.2.4 patch
 
 This directory is the unmodified crates.io release of Monoio 0.2.4 except for
-small, source-reviewed additions required by SQRing Goal 6:
+small, source-reviewed additions required by SQRing Goals 6 and 7:
 
 - crates.io archive SHA-256:
   `3bd0f8bcde87b1949f95338b547543fcab187bc7e7a5024247e359a5e828ba6a`;
@@ -16,10 +16,17 @@ small, source-reviewed additions required by SQRing Goal 6:
 4. select `ReadFixed`/`WriteFixed` for file buffers registered on the current
    ring, while retaining `SEND | MSG_NOSIGNAL` for sockets;
 5. expose counters that prove fixed operations were submitted.
+6. build io_uring runtimes disabled, install SQRing's closed SQE/register
+   allowlist, and enable the ring only after kernel restrictions succeed;
+7. reject every disallowed SQE at a common application submission boundary and
+   expose a real-NOP test seam proving rejection precedes submission;
+8. return a classified Fusion capability result and log the explicit legacy
+   fallback when `io_uring_setup` is denied by seccomp.
 
-Fusion detection is also tightened to Linux 5.11+, probes `RenameAt`,
-`ReadFixed`, and `WriteFixed`, and performs a real 64-by-16-KiB registration
-probe matching the largest production table. Preflight failure chooses
+Fusion detection is also tightened to Linux 5.11+ and probes only SQRing's
+build-specific restricted operation set. The registered-buffer opt-in performs
+a real 64-by-16-KiB registration probe matching the largest production table;
+the default does not request that capability. Preflight failure chooses
 Monoio's existing legacy runtime. A later transient registration failure keeps
 the runtime available and submits ordinary owned-buffer I/O instead of failing
 the RESP client or WAL writer.

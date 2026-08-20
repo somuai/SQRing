@@ -70,6 +70,15 @@ impl<T: IoBuf> OpAble for Write<T> {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8 {
+        if self.buf.fixed_index().is_some() {
+            opcode::WriteFixed::CODE
+        } else {
+            opcode::Write::CODE
+        }
+    }
+
     #[cfg(any(feature = "legacy", feature = "poll-io"))]
     #[inline]
     fn legacy_interest(&self) -> Option<(Direction, usize)> {
@@ -168,6 +177,11 @@ impl<T: IoVecBuf> OpAble for WriteVec<T> {
         let ptr = self.buf_vec.read_iovec_ptr() as *const _;
         let len = self.buf_vec.read_iovec_len() as _;
         opcode::Writev::new(types::Fd(self.fd.raw_fd()), ptr, len).build()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8 {
+        opcode::Writev::CODE
     }
 
     #[cfg(any(feature = "legacy", feature = "poll-io"))]

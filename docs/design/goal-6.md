@@ -82,10 +82,11 @@ previous volatile behavior.
 ## Driver selection and registered buffers
 
 The native path is eligible only on Linux 5.11 or newer because atomic snapshot
-publication uses `IORING_OP_RENAMEAT`; it then probes every required opcode and
-performs a real 64-by-16-KiB fixed-buffer registration matching the largest
-production table. Failure of the version, opcode, `io_uring_setup`, seccomp, or
-preflight registration checks selects Monoio's legacy driver (`epoll` plus
+publication uses `IORING_OP_RENAMEAT`; it then probes every required opcode.
+The registered-buffer opt-in additionally performs a real 64-by-16-KiB
+fixed-buffer registration matching the largest production table; the ordinary
+default does not request buffer registration. Failure of the version, opcode,
+`io_uring_setup`, seccomp, or applicable preflight registration checks selects Monoio's legacy driver (`epoll` plus
 `pread`/`pwrite` on Linux, `kqueue` on macOS/other Unix). A later per-runtime
 registration failure retains the owned slab and submits ordinary io_uring I/O;
 it does not make the RESP client or WAL writer unavailable. A forced native
@@ -142,8 +143,10 @@ recorded unchanged.
 
 The io_uring inventory added by this goal is: `OpenAt`, `Close`, `Read`,
 `Write`, `Fsync`, `RenameAt`, `ReadFixed`, and `WriteFixed`, plus the buffer
-register/unregister commands and Goal 4's eventfd wake `Read`. Goal 7 must apply
-the restricted-op policy to this exact inventory.
+register/unregister commands and Goal 4's eventfd wake `Read`. Goal 7's
+whole-ring audit also identified the already-existing `Statx` length check and
+transport/timer/cancellation operations; its finalized policy is authoritative
+for the complete process inventory rather than this Goal 6 delta alone.
 
 ## Alternatives rejected
 

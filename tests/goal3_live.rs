@@ -298,7 +298,9 @@ fn live_server_concurrency_sweep_uses_real_tcp_clients() {
 /// server tests so unrelated local servers cannot make its error count flaky.
 fn integration_test_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn run_stdio_conformance() -> Vec<Value> {

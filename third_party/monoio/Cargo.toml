@@ -225,6 +225,13 @@ signal-termination = [
     "ctrlc/termination",
 ]
 splice = []
+# SQRing-only build contract: enables the two fixed SQEs and buffer register
+# commands in the restricted-ring policy. The fixed-buffer API remains
+# available without this flag but transparently falls back to ordinary I/O.
+sqring-registered-buffers = []
+# Exposes Goal 7's deliberately adversarial NOP probes only to the dedicated
+# integration-test build; normal and production builds cannot call the bypass.
+sqring-security-test = []
 sync = [
     "flume",
     "threadpool",

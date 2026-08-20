@@ -17,6 +17,7 @@ resolver = "2"
 [features]
 default = []
 registered-buffers = ["sqring-shard/registered-buffers"]
+goal7-security-test = ["monoio/sqring-security-test"]
 
 [patch.crates-io]
 # Goal 6 pins a reviewed Monoio 0.2.4 extension for fixed registered buffers;
@@ -43,3 +44,6 @@ sqring-shard = { path = "crates/sqring-shard" }
 proptest = "1.7"
 futures-lite = "2.6"
 tempfile = "3.23"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+io-uring = "0.6"

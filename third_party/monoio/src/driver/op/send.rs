@@ -89,6 +89,11 @@ impl<T: IoBuf> OpAble for Send<T> {
         .build()
     }
 
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8 {
+        opcode::Send::CODE
+    }
+
     #[cfg(any(feature = "legacy", feature = "poll-io"))]
     #[inline]
     fn legacy_interest(&self) -> Option<(Direction, usize)> {
@@ -201,6 +206,11 @@ impl<T: IoBuf> OpAble for SendMsg<T> {
             .build()
     }
 
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8 {
+        opcode::SendMsg::CODE
+    }
+
     #[cfg(any(feature = "legacy", feature = "poll-io"))]
     #[inline]
     fn legacy_interest(&self) -> Option<(Direction, usize)> {
@@ -302,6 +312,11 @@ impl<T: IoBuf> OpAble for SendMsgUnix<T> {
         opcode::SendMsg::new(types::Fd(self.fd.raw_fd()), &mut self.info.2 as *mut _)
             .flags(FLAGS)
             .build()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8 {
+        opcode::SendMsg::CODE
     }
 
     #[cfg(any(feature = "legacy", feature = "poll-io"))]

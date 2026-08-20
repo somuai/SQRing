@@ -65,6 +65,12 @@ pub(crate) trait OpAble {
     #[cfg(all(target_os = "linux", feature = "iouring"))]
     fn uring_op(&mut self) -> io_uring::squeue::Entry;
 
+    /// The exact opcode produced by `uring_op` for this operation instance.
+    /// The restricted driver checks this before constructing or queueing the
+    /// SQE; the kernel restricted ring independently checks the actual SQE.
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8;
+
     #[cfg(any(feature = "legacy", feature = "poll-io"))]
     fn legacy_interest(&self) -> Option<(super::ready::Direction, usize)>;
     #[cfg(any(feature = "legacy", feature = "poll-io"))]

@@ -27,6 +27,11 @@ impl OpAble for MkDir {
             .build()
     }
 
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8 {
+        io_uring::opcode::MkDirAt::CODE
+    }
+
     #[cfg(any(feature = "legacy", feature = "poll-io"))]
     #[inline]
     fn legacy_interest(&self) -> Option<(crate::driver::ready::Direction, usize)> {

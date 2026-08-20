@@ -167,7 +167,8 @@ impl RuntimeBuilder<FusionDriver> {
     /// Build the runtime.
     #[cfg(all(target_os = "linux", feature = "iouring", feature = "legacy"))]
     pub fn build(self) -> io::Result<crate::FusionRuntime<IoUringDriver, LegacyDriver>> {
-        if crate::utils::detect_uring() {
+        let capability = crate::utils::uring_capability();
+        if capability.is_available() {
             let builder = RuntimeBuilder::<IoUringDriver> {
                 entries: self.entries,
                 urb: self.urb,
@@ -178,6 +179,11 @@ impl RuntimeBuilder<FusionDriver> {
             info!("io_uring driver built");
             Ok(builder.build()?.into())
         } else {
+            if capability == crate::utils::UringCapability::SetupBlocked {
+                eprintln!(
+                    "SQRing: io_uring_setup blocked by seccomp; falling back to legacy driver"
+                );
+            }
             let builder = RuntimeBuilder::<LegacyDriver> {
                 entries: self.entries,
                 urb: self.urb,
@@ -223,7 +229,8 @@ impl RuntimeBuilder<TimeDriver<FusionDriver>> {
     pub fn build(
         self,
     ) -> io::Result<crate::FusionRuntime<TimeDriver<IoUringDriver>, TimeDriver<LegacyDriver>>> {
-        if crate::utils::detect_uring() {
+        let capability = crate::utils::uring_capability();
+        if capability.is_available() {
             let builder = RuntimeBuilder::<TimeDriver<IoUringDriver>> {
                 entries: self.entries,
                 urb: self.urb,
@@ -234,6 +241,11 @@ impl RuntimeBuilder<TimeDriver<FusionDriver>> {
             info!("io_uring driver with timer built");
             Ok(builder.build()?.into())
         } else {
+            if capability == crate::utils::UringCapability::SetupBlocked {
+                eprintln!(
+                    "SQRing: io_uring_setup blocked by seccomp; falling back to legacy driver"
+                );
+            }
             let builder = RuntimeBuilder::<TimeDriver<LegacyDriver>> {
                 entries: self.entries,
                 urb: self.urb,

@@ -812,6 +812,7 @@ dependencies = [
  "futures-lite",
  "hdrhistogram",
  "http",
+ "io-uring",
  "monoio",
  "monoio-http",
  "proptest",

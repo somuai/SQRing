@@ -102,6 +102,15 @@ impl<T: IoBufMut> OpAble for Recv<T> {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8 {
+        if self.buf.fixed_index().is_some() {
+            opcode::ReadFixed::CODE
+        } else {
+            opcode::Recv::CODE
+        }
+    }
+
     #[cfg(any(feature = "legacy", feature = "poll-io"))]
     #[inline]
     fn legacy_interest(&self) -> Option<(Direction, usize)> {
@@ -241,6 +250,11 @@ impl<T: IoBufMut> OpAble for RecvMsg<T> {
         opcode::RecvMsg::new(types::Fd(self.fd.raw_fd()), &mut *self.info.2).build()
     }
 
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8 {
+        opcode::RecvMsg::CODE
+    }
+
     #[cfg(any(feature = "legacy", feature = "poll-io"))]
     #[inline]
     fn legacy_interest(&self) -> Option<(Direction, usize)> {
@@ -357,6 +371,11 @@ impl<T: IoBufMut> OpAble for RecvMsgUnix<T> {
     #[cfg(all(target_os = "linux", feature = "iouring"))]
     fn uring_op(&mut self) -> io_uring::squeue::Entry {
         opcode::RecvMsg::new(types::Fd(self.fd.raw_fd()), &mut self.info.2 as *mut _).build()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8 {
+        opcode::RecvMsg::CODE
     }
 
     #[cfg(any(feature = "legacy", feature = "poll-io"))]

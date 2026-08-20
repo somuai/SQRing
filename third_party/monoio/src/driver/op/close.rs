@@ -38,6 +38,11 @@ impl OpAble for Close {
         opcode::Close::new(types::Fd(self.fd)).build()
     }
 
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    fn uring_opcode(&self) -> u8 {
+        opcode::Close::CODE
+    }
+
     #[cfg(any(feature = "legacy", feature = "poll-io"))]
     #[inline]
     fn legacy_interest(&self) -> Option<(crate::driver::ready::Direction, usize)> {

@@ -25,6 +25,7 @@ use super::{
 use crate::utils::slab::Slab;
 
 mod lifecycle;
+pub(crate) mod security;
 #[cfg(feature = "sync")]
 mod waker;
 #[cfg(feature = "sync")]
@@ -104,7 +105,11 @@ impl IoUringDriver {
         urb: &io_uring::Builder,
         entries: u32,
     ) -> io::Result<IoUringDriver> {
-        let uring = ManuallyDrop::new(urb.build(entries)?);
+        let mut restricted_builder = urb.clone();
+        restricted_builder.setup_r_disabled();
+        let uring = restricted_builder.build(entries)?;
+        security::enable_restricted_ring(&uring)?;
+        let uring = ManuallyDrop::new(uring);
 
         let inner = Rc::new(UnsafeCell::new(UringInner {
             driver_id: super::next_driver_id(),
@@ -129,7 +134,11 @@ impl IoUringDriver {
         urb: &io_uring::Builder,
         entries: u32,
     ) -> io::Result<IoUringDriver> {
-        let uring = ManuallyDrop::new(urb.build(entries)?);
+        let mut restricted_builder = urb.clone();
+        restricted_builder.setup_r_disabled();
+        let uring = restricted_builder.build(entries)?;
+        security::enable_restricted_ring(&uring)?;
+        let uring = ManuallyDrop::new(uring);
 
         // Create eventfd and register it to the ring.
         let waker = {
@@ -189,28 +198,30 @@ impl IoUringDriver {
     }
 
     #[cfg(feature = "sync")]
-    fn install_eventfd(&self, inner: &mut UringInner, fd: RawFd) {
+    fn install_eventfd(&self, inner: &mut UringInner, fd: RawFd) -> io::Result<()> {
         let entry = opcode::Read::new(io_uring::types::Fd(fd), self.eventfd_read_dst, 8)
             .build()
             .user_data(EVENTFD_USERDATA);
 
         let mut sq = inner.uring.submission();
-        let _ = unsafe { sq.push(&entry) };
+        unsafe { security::push_checked(&mut sq, &entry, opcode::Read::CODE)? };
         inner.eventfd_installed = true;
+        Ok(())
     }
 
     #[cfg(feature = "poll-io")]
-    fn install_poller(&self, inner: &mut UringInner, fd: RawFd) {
+    fn install_poller(&self, inner: &mut UringInner, fd: RawFd) -> io::Result<()> {
         let entry = opcode::PollAdd::new(io_uring::types::Fd(fd), libc::POLLIN as _)
             .build()
             .user_data(POLLER_USERDATA);
 
         let mut sq = inner.uring.submission();
-        let _ = unsafe { sq.push(&entry) };
+        unsafe { security::push_checked(&mut sq, &entry, opcode::PollAdd::CODE)? };
         inner.poller_installed = true;
+        Ok(())
     }
 
-    fn install_timeout(&self, inner: &mut UringInner, duration: Duration) {
+    fn install_timeout(&self, inner: &mut UringInner, duration: Duration) -> io::Result<()> {
         let timespec = timespec(duration);
         unsafe {
             std::ptr::replace(self.timespec, timespec);
@@ -220,7 +231,8 @@ impl IoUringDriver {
             .user_data(TIMEOUT_USERDATA);
 
         let mut sq = inner.uring.submission();
-        let _ = unsafe { sq.push(&entry) };
+        unsafe { security::push_checked(&mut sq, &entry, opcode::Timeout::CODE)? };
+        Ok(())
     }
 
     fn inner_park(&self, timeout: Option<Duration>) -> io::Result<()> {
@@ -275,13 +287,13 @@ impl IoUringDriver {
             // 2.1 install poller
             #[cfg(feature = "poll-io")]
             if !inner.poller_installed {
-                self.install_poller(inner, inner.poll.as_raw_fd());
+                self.install_poller(inner, inner.poll.as_raw_fd())?;
             }
 
             // 2.2 install eventfd and timeout
             #[cfg(feature = "sync")]
             if !inner.eventfd_installed {
-                self.install_eventfd(inner, inner.shared_waker.as_raw_fd());
+                self.install_eventfd(inner, inner.shared_waker.as_raw_fd())?;
             }
 
             // 2.3 install timeout and submit_and_wait with timeout
@@ -290,7 +302,7 @@ impl IoUringDriver {
                     // Submit and Wait with timeout in an TimeoutOp way.
                     // Better compatibility(5.4+).
                     false => {
-                        self.install_timeout(inner, duration);
+                        self.install_timeout(inner, duration)?;
                         inner.uring.submit_and_wait(1)?;
                     }
                     // Submit and Wait with enter args.
@@ -443,6 +455,8 @@ impl UringInner {
         T: OpAble,
     {
         let inner = unsafe { &mut *this.get() };
+        let operation_code = OpAble::uring_opcode(&data);
+        security::validate_sqe(operation_code)?;
         // If the submission queue is full, flush it to the kernel
         if inner.uring.submission().is_full() {
             inner.submit()?;
@@ -531,9 +545,19 @@ impl UringInner {
                         .user_data(u64::MAX);
 
                     // Try push cancel, if failed, will submit and re-push.
-                    if inner.uring.submission().push(&cancel).is_err() {
+                    if security::push_checked(
+                        &mut inner.uring.submission(),
+                        &cancel,
+                        opcode::AsyncCancel::CODE,
+                    )
+                    .is_err()
+                    {
                         let _ = inner.submit();
-                        let _ = inner.uring.submission().push(&cancel);
+                        let _ = security::push_checked(
+                            &mut inner.uring.submission(),
+                            &cancel,
+                            opcode::AsyncCancel::CODE,
+                        );
                     }
                 }
             }
@@ -545,9 +569,19 @@ impl UringInner {
         let cancel = opcode::AsyncCancel::new(index as u64)
             .build()
             .user_data(u64::MAX);
-        if inner.uring.submission().push(&cancel).is_err() {
+        if security::push_checked(
+            &mut inner.uring.submission(),
+            &cancel,
+            opcode::AsyncCancel::CODE,
+        )
+        .is_err()
+        {
             let _ = inner.submit();
-            let _ = inner.uring.submission().push(&cancel);
+            let _ = security::push_checked(
+                &mut inner.uring.submission(),
+                &cancel,
+                opcode::AsyncCancel::CODE,
+            );
         }
     }
 

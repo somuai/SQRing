@@ -1,86 +1,112 @@
-//! Detect if current platform support io_uring.
+//! Detect whether the current platform supports SQRing's restricted io_uring
+//! policy, and retain the reason when it does not.
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Result of probing the complete SQRing restricted-ring contract.
+pub enum UringCapability {
+    /// Every required operation and restriction is available.
+    Available,
+    /// The operator explicitly selected the legacy driver.
+    ForcedLegacy,
+    /// This target cannot use io_uring.
+    UnsupportedPlatform,
+    /// The kernel predates SQRing's Linux 5.11 minimum.
+    KernelTooOld,
+    /// `io_uring_setup` was denied with `EPERM`, normally by seccomp.
+    SetupBlocked,
+    /// `io_uring_setup` failed for another reason.
+    SetupFailed,
+    /// The kernel operation probe could not be read.
+    ProbeFailed,
+    /// A required SQE opcode was absent from the kernel probe.
+    MissingOpcode(u8),
+    /// The kernel could not install or enable SQRing's restrictions.
+    RestrictionsUnavailable,
+    /// The opt-in production-shape fixed-buffer probe failed.
+    BufferRegistrationUnavailable,
+}
+
+impl UringCapability {
+    /// Returns true only when the restricted native driver can start.
+    pub const fn is_available(self) -> bool {
+        matches!(self, Self::Available)
+    }
+}
 
 #[cfg(all(target_os = "linux", feature = "iouring"))]
-macro_rules! err_to_false {
-    ($e: expr) => {
-        match $e {
-            Ok(x) => x,
-            Err(_) => {
-                return false;
-            }
+fn detect_uring_inner() -> UringCapability {
+    if std::env::var("MONOIO_FORCE_LEGACY_DRIVER")
+        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    {
+        return UringCapability::ForcedLegacy;
+    }
+
+    #[cfg(feature = "sqring-security-test")]
+    {
+        // Test-only process seam. It is absent from production builds and each
+        // test invokes it in a fresh child before capability caching.
+        if std::env::var("SQRING_TEST_BLOCK_IO_URING_SETUP").is_ok_and(|value| {
+            matches!(
+                value.to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        }) {
+            return UringCapability::SetupBlocked;
         }
-    };
-}
-#[cfg(all(target_os = "linux", feature = "iouring"))]
-fn detect_uring_inner() -> bool {
-    let val = std::env::var("MONOIO_FORCE_LEGACY_DRIVER");
-    match val {
-        Ok(v) if matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes") => {
-            return false;
-        }
-        _ => {}
     }
 
     // SQRing's atomic snapshot publication requires RenameAt, introduced in
-    // Linux 5.11. Version-gating before io_uring_setup also gives older Linux
-    // hosts the same deliberate legacy path as other Unix platforms.
+    // Linux 5.11. Older Linux hosts deliberately use the legacy path.
     if !linux_kernel_at_least(5, 11) {
-        return false;
+        return UringCapability::KernelTooOld;
     }
 
-    use io_uring::opcode::*;
-    auto_const_array::auto_const_array! {
-        const USED_OP: [u8; _] = [
-            Accept::CODE,
-            AsyncCancel::CODE,
-            Close::CODE,
-            Connect::CODE,
-            Fsync::CODE,
-            OpenAt::CODE,
-            PollAdd::CODE,
-            ProvideBuffers::CODE,
-            Read::CODE,
-            ReadFixed::CODE,
-            Readv::CODE,
-            Recv::CODE,
-            Send::CODE,
-            SendMsg::CODE,
-            RecvMsg::CODE,
-            #[cfg(feature = "splice")]
-            Splice::CODE,
-            Timeout::CODE,
-            Write::CODE,
-            WriteFixed::CODE,
-            Writev::CODE,
-            RenameAt::CODE,
-        ];
-    }
+    let mut builder = io_uring::IoUring::builder();
+    builder.setup_r_disabled();
+    let ring = match builder.build(2) {
+        Ok(ring) => ring,
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+            return UringCapability::SetupBlocked;
+        }
+        Err(_) => return UringCapability::SetupFailed,
+    };
 
-    let uring = err_to_false!(io_uring::IoUring::new(2));
     let mut probe = io_uring::Probe::new();
-    err_to_false!(uring.submitter().register_probe(&mut probe));
-    if !USED_OP.iter().all(|op| probe.is_supported(*op)) {
-        return false;
+    if ring.submitter().register_probe(&mut probe).is_err() {
+        return UringCapability::ProbeFailed;
+    }
+    if let Some(opcode) = crate::driver::uring::security::SQE_OPS
+        .iter()
+        .copied()
+        .find(|opcode| !probe.is_supported(*opcode))
+    {
+        return UringCapability::MissingOpcode(opcode);
+    }
+    if crate::driver::uring::security::enable_restricted_ring(&ring).is_err() {
+        return UringCapability::RestrictionsUnavailable;
     }
 
-    // A supported fixed opcode is not enough: seccomp, memlock, or resource
-    // policy may still reject buffer registration. Probe the largest table
-    // shape SQRing creates (the RESP pool: 64 x 16 KiB), not merely the same
-    // aggregate byte count in one iovec.
-    let mut registration_probe = (0..64)
-        .map(|_| vec![0_u8; 16 * 1024].into_boxed_slice())
-        .collect::<Vec<_>>();
-    let iovecs = registration_probe
-        .iter_mut()
-        .map(|allocation| libc::iovec {
-            iov_base: allocation.as_mut_ptr().cast(),
-            iov_len: allocation.len(),
-        })
-        .collect::<Vec<_>>();
-    if unsafe { uring.submitter().register_buffers(&iovecs) }.is_err() {
-        return false;
+    #[cfg(feature = "sqring-registered-buffers")]
+    {
+        // Probe the largest production table shape (RESP: 64 x 16 KiB).
+        let mut allocations = (0..64)
+            .map(|_| vec![0_u8; 16 * 1024].into_boxed_slice())
+            .collect::<Vec<_>>();
+        let iovecs = allocations
+            .iter_mut()
+            .map(|allocation| libc::iovec {
+                iov_base: allocation.as_mut_ptr().cast(),
+                iov_len: allocation.len(),
+            })
+            .collect::<Vec<_>>();
+        if unsafe { ring.submitter().register_buffers(&iovecs) }.is_err()
+            || ring.submitter().unregister_buffers().is_err()
+        {
+            return UringCapability::BufferRegistrationUnavailable;
+        }
     }
-    uring.submitter().unregister_buffers().is_ok()
+
+    UringCapability::Available
 }
 
 #[cfg(all(target_os = "linux", feature = "iouring"))]
@@ -108,24 +134,22 @@ fn linux_kernel_at_least(required_major: u64, required_minor: u64) -> bool {
     (major, minor) >= (required_major, required_minor)
 }
 
-/// Detect if current platform supports our needed uring ops.
 #[cfg(all(target_os = "linux", feature = "iouring"))]
-pub fn detect_uring() -> bool {
-    static mut URING_SUPPORTED: bool = false;
-    static INIT: std::sync::Once = std::sync::Once::new();
-
-    unsafe {
-        INIT.call_once(|| {
-            URING_SUPPORTED = detect_uring_inner();
-        });
-        URING_SUPPORTED
-    }
+/// Return the cached restricted-ring capability for this process.
+pub fn uring_capability() -> UringCapability {
+    static CAPABILITY: std::sync::OnceLock<UringCapability> = std::sync::OnceLock::new();
+    *CAPABILITY.get_or_init(detect_uring_inner)
 }
 
-/// Detect if current platform supports our needed uring ops.
 #[cfg(not(all(target_os = "linux", feature = "iouring")))]
+/// Return the cached restricted-ring capability for this process.
+pub const fn uring_capability() -> UringCapability {
+    UringCapability::UnsupportedPlatform
+}
+
+/// Detect if the current platform supports SQRing's needed restricted ring.
 pub fn detect_uring() -> bool {
-    false
+    uring_capability().is_available()
 }
 
 #[cfg(test)]
@@ -133,9 +157,10 @@ mod tests {
     #[cfg(all(target_os = "linux", feature = "iouring"))]
     #[test]
     fn test_detect() {
-        assert!(
-            super::detect_uring(),
-            "io_uring or ops not supported on current platform"
+        assert_eq!(
+            super::uring_capability(),
+            super::UringCapability::Available,
+            "restricted io_uring or its required operations are unavailable"
         )
     }
 }

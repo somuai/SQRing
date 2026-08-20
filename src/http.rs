@@ -96,6 +96,12 @@ enum DispatchResult {
     Json,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyReadError {
+    Malformed,
+    TooLarge,
+}
+
 /// Serves the Streamable HTTP endpoint on the current monoio runtime.
 ///
 /// The listener is deliberately loopback-only by default; callers can opt into
@@ -172,7 +178,10 @@ async fn handle_post(parts: Parts, payload: Payload, state: &ServerState) -> Htt
 
     let body = match collect_body(payload).await {
         Ok(body) => body,
-        Err(response) => return response,
+        Err(BodyReadError::Malformed) => {
+            return json_rpc_error_response(StatusCode::BAD_REQUEST, "Malformed HTTP request body")
+        }
+        Err(BodyReadError::TooLarge) => return plain_response(StatusCode::PAYLOAD_TOO_LARGE, None),
     };
     let message = match parse_json_rpc(&body) {
         Ok(message) => message,
@@ -292,31 +301,19 @@ fn required_session<'a>(parts: &'a Parts, state: &ServerState) -> Result<&'a str
     }
 }
 
-async fn collect_body(payload: Payload) -> Result<Vec<u8>, HttpResponse> {
+async fn collect_body(payload: Payload) -> Result<Vec<u8>, BodyReadError> {
     let mut result = Vec::new();
     match payload {
         Payload::None => {}
         Payload::Fixed(mut payload) => match payload.next().await {
-            Some(Ok(bytes)) => append_body_chunk(&mut result, bytes.as_ref())
-                .map_err(|status| plain_response(status, None))?,
-            Some(Err(_)) | None => {
-                return Err(json_rpc_error_response(
-                    StatusCode::BAD_REQUEST,
-                    "Malformed HTTP request body",
-                ))
-            }
+            Some(Ok(bytes)) => append_body_chunk(&mut result, bytes.as_ref())?,
+            Some(Err(_)) | None => return Err(BodyReadError::Malformed),
         },
         Payload::Stream(mut payload) => {
             while let Some(chunk) = payload.next().await {
                 match chunk {
-                    Ok(bytes) => append_body_chunk(&mut result, bytes.as_ref())
-                        .map_err(|status| plain_response(status, None))?,
-                    Err(_) => {
-                        return Err(json_rpc_error_response(
-                            StatusCode::BAD_REQUEST,
-                            "Malformed HTTP request body",
-                        ))
-                    }
+                    Ok(bytes) => append_body_chunk(&mut result, bytes.as_ref())?,
+                    Err(_) => return Err(BodyReadError::Malformed),
                 }
             }
         }
@@ -324,9 +321,9 @@ async fn collect_body(payload: Payload) -> Result<Vec<u8>, HttpResponse> {
     Ok(result)
 }
 
-fn append_body_chunk(result: &mut Vec<u8>, chunk: &[u8]) -> Result<(), StatusCode> {
+fn append_body_chunk(result: &mut Vec<u8>, chunk: &[u8]) -> Result<(), BodyReadError> {
     if result.len().saturating_add(chunk.len()) > MAX_REQUEST_BODY_BYTES {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        return Err(BodyReadError::TooLarge);
     }
     result.extend_from_slice(chunk);
     Ok(())

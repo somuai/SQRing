@@ -16,6 +16,7 @@ registered-buffers = ["monoio/sqring-registered-buffers"]
 crc32c = "0.6.8"
 hdrhistogram = "7.5"
 monoio = { version = "0.2", default-features = false, features = ["macros"] }
+prometheus = "0.14"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sqring-memory = { path = "../sqring-memory" }

@@ -276,6 +276,7 @@ impl LegacyInner {
             None => {
                 // if there is no index provided, it means the action does not rely on fd
                 // readiness. do syscall right now.
+                crate::utils::record_legacy_operation();
                 return Poll::Ready(CompletionMeta {
                     result: OpAble::legacy_call(data),
                     flags: 0,
@@ -299,6 +300,7 @@ impl LegacyInner {
             });
         }
 
+        crate::utils::record_legacy_operation();
         match OpAble::legacy_call(data) {
             Ok(n) => Poll::Ready(CompletionMeta {
                 result: Ok(n),

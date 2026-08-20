@@ -83,6 +83,7 @@ pub(crate) fn submission_policy_stats() -> SubmissionPolicyStats {
 
 pub(crate) fn validate_sqe(opcode: u8) -> io::Result<()> {
     if SQE_OPS.contains(&opcode) {
+        crate::utils::record_iouring_operation();
         #[cfg(feature = "sqring-security-test")]
         ACCEPTED_SUBMISSIONS.fetch_add(1, Ordering::Relaxed);
         Ok(())

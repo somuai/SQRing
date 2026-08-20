@@ -36,14 +36,22 @@ hdrhistogram = "7.5"
 http = "1.4"
 rmcp = { version = "3.1.2", default-features = false }
 uuid = { version = "1.22", features = ["v4"] }
+flume = "0.11"
+prometheus = "0.14"
+signal-hook = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+time = "0.3"
 sqring-gateway = { path = "crates/sqring-gateway" }
 sqring-memory = { path = "crates/sqring-memory" }
 sqring-shard = { path = "crates/sqring-shard" }
+sqring-persist = { path = "crates/sqring-persist" }
 
 [dev-dependencies]
 proptest = "1.7"
 futures-lite = "2.6"
 tempfile = "3.23"
+libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 io-uring = "0.6"

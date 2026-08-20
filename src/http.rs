@@ -1,8 +1,9 @@
 use crate::mcp;
+use crate::production::{ConnectionPermit, HttpControl};
 use http::{header, request::Parts, Method, StatusCode};
 use monoio::{
     io::{sink::SinkExt, stream::Stream},
-    net::{TcpListener, TcpStream},
+    net::{ListenerOpts, TcpListener, TcpStream},
     time::{sleep, Duration},
 };
 use monoio_http::{
@@ -20,10 +21,15 @@ use std::{
     io,
     net::SocketAddr,
     rc::Rc,
+    time::Instant,
 };
+use tracing::Instrument;
 use uuid::Uuid;
 
 pub const MCP_ENDPOINT: &str = "/mcp";
+pub const METRICS_ENDPOINT: &str = "/metrics";
+pub const LIVENESS_ENDPOINT: &str = "/livez";
+pub const READINESS_ENDPOINT: &str = "/readyz";
 pub const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 const SSE_STREAM_LIFETIME: Duration = Duration::from_millis(250);
 
@@ -123,6 +129,194 @@ pub async fn serve(listen_addr: &str) -> io::Result<()> {
             }
         }
     }
+}
+
+/// Production server with bounded connection/request admission, health,
+/// metrics, and a graceful stop signal. Closing or sending on `shutdown`
+/// stops acceptance; accepted request tasks retain their RAII permits until
+/// their responses have been flushed.
+pub async fn serve_controlled(
+    listen_addr: &str,
+    backlog: i32,
+    control: HttpControl,
+    shutdown: flume::Receiver<()>,
+) -> io::Result<()> {
+    let listener =
+        TcpListener::bind_with_config(listen_addr, &ListenerOpts::new().backlog(backlog))?;
+    let local_addr = listener.local_addr()?;
+    let state = ServerState::new(local_addr);
+    eprintln!("SQRing production HTTP listening on http://{local_addr}{MCP_ENDPOINT}");
+
+    loop {
+        let accepted = monoio::select! {
+            accepted = listener.accept() => Some(accepted),
+            _ = shutdown.recv_async() => None,
+        };
+        let Some(accepted) = accepted else {
+            return Ok(());
+        };
+        match accepted {
+            Ok((stream, _)) => match control.admission.try_connection() {
+                Some(permit) => {
+                    monoio::spawn(handle_controlled_connection(
+                        stream,
+                        state.clone(),
+                        control.clone(),
+                        permit,
+                    ));
+                }
+                None => {
+                    // Do not create one task per already-rejected socket: the
+                    // kernel backlog, rather than heap task growth, is the
+                    // final bound during a connection burst.
+                    reject_overloaded_connection(stream).await;
+                }
+            },
+            Err(error) => eprintln!("HTTP accept failed: {error}"),
+        }
+    }
+}
+
+async fn reject_overloaded_connection(stream: TcpStream) {
+    let mut codec = ServerCodec::new(stream);
+    let mut response = plain_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Some(b"overloaded".to_vec()),
+    );
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
+    let _ = codec.send_and_flush(response).await;
+}
+
+async fn handle_controlled_connection(
+    stream: TcpStream,
+    state: ServerState,
+    control: HttpControl,
+    _connection: ConnectionPermit,
+) {
+    let started = Instant::now();
+    let mut codec = ServerCodec::new(stream);
+    let request = match codec.next().await {
+        Some(Ok(request)) => request,
+        Some(Err(_)) | None => return,
+    };
+    let path = request.uri().path().to_owned();
+    let method = request.method().as_str().to_owned();
+    let correlation_id = request
+        .headers()
+        .get("x-sqring-correlation-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let agent_id = request
+        .headers()
+        .get("x-sqring-agent-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty() && value.len() <= 256)
+        .unwrap_or(&control.default_agent_id)
+        .to_owned();
+    let span = tracing::info_span!(
+        "sqring.http.request",
+        correlation_id = %correlation_id,
+        method = %method,
+        path = %path,
+    );
+    async move {
+        let mut response = if path == LIVENESS_ENDPOINT {
+            plain_response(StatusCode::OK, Some(b"live".to_vec()))
+        } else if path == READINESS_ENDPOINT {
+            if control.ready() {
+                plain_response(StatusCode::OK, Some(b"ready".to_vec()))
+            } else {
+                plain_response(StatusCode::SERVICE_UNAVAILABLE, Some(b"not ready".to_vec()))
+            }
+        } else if path == METRICS_ENDPOINT {
+            match control.metrics.encode() {
+                Ok(body) => prometheus_response(body),
+                Err(_) => plain_response(StatusCode::INTERNAL_SERVER_ERROR, None),
+            }
+        } else if let Some(_request) = control.admission.try_request() {
+            let decision = control
+                .admission
+                .rate_limit_at(&agent_id, control.elapsed());
+            if !decision.allowed {
+                let mut response = plain_response(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Some(b"rate limited".to_vec()),
+                );
+                let seconds = decision.retry_after.as_secs().max(1).to_string();
+                if let Ok(value) = seconds.parse() {
+                    response.headers_mut().insert(header::RETRY_AFTER, value);
+                }
+                response
+            } else {
+                handle_filled_request(&mut codec, request, &state).await
+            }
+        } else {
+            let mut response = plain_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some(b"overloaded".to_vec()),
+            );
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
+            response
+        };
+        if let Ok(value) = correlation_id.parse() {
+            response
+                .headers_mut()
+                .insert("x-sqring-correlation-id", value);
+        }
+        control
+            .metrics
+            .request_latency
+            .with_label_values(&["http", bounded_method_label(&method)])
+            .observe(started.elapsed().as_secs_f64());
+        let _ = codec.send_and_flush(response).await;
+    }
+    .instrument(span)
+    .await;
+}
+
+async fn handle_filled_request(
+    codec: &mut ServerCodec<TcpStream>,
+    request: Request,
+    state: &ServerState,
+) -> HttpResponse {
+    let oversized = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok())
+        .is_some_and(|length| length > MAX_REQUEST_BODY_BYTES);
+    if oversized {
+        return plain_response(StatusCode::PAYLOAD_TOO_LARGE, None);
+    }
+    if codec.fill_payload().await.is_err() {
+        return json_rpc_error_response(StatusCode::BAD_REQUEST, "Malformed HTTP request body");
+    }
+    handle_request(request, state).await
+}
+
+fn bounded_method_label(method: &str) -> &str {
+    match method {
+        "GET" => "GET",
+        "POST" => "POST",
+        "DELETE" => "DELETE",
+        _ => "other",
+    }
+}
+
+fn prometheus_response(body: String) -> HttpResponse {
+    let mut response = Response::new(Payload::Fixed(FixedPayload::new(body.into_bytes())));
+    *response.status_mut() = StatusCode::OK;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+    );
+    response
 }
 
 async fn handle_connection(stream: TcpStream, state: ServerState) {

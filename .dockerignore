@@ -1,0 +1,4 @@
+target
+.git
+tests/fixtures/mcp-everything/node_modules
+*.log

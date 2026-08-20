@@ -512,6 +512,7 @@ impl UringInner {
             None => {
                 // if there is no index provided, it means the action does not rely on fd
                 // readiness. do syscall right now.
+                crate::utils::record_legacy_operation();
                 return Poll::Ready(CompletionMeta {
                     result: OpAble::legacy_call(data),
                     flags: 0,
@@ -522,7 +523,10 @@ impl UringInner {
         // wait io ready and do syscall
         inner
             .poll
-            .poll_syscall(cx, index, direction, || OpAble::legacy_call(data))
+            .poll_syscall(cx, index, direction, || {
+                crate::utils::record_legacy_operation();
+                OpAble::legacy_call(data)
+            })
     }
 
     pub(crate) fn drop_op<T: 'static>(

@@ -1,6 +1,7 @@
 mod bench;
 mod http;
 mod mcp;
+mod production;
 mod resp;
 
 use sqring_gateway::{CachePolicy, Gateway, HttpUpstream, RequestContext, StdioUpstream, Upstream};
@@ -11,9 +12,48 @@ use std::{
     io::{self, BufRead},
     num::NonZeroUsize,
     path::PathBuf,
-    sync::Arc,
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
+use time::OffsetDateTime;
+use tracing_subscriber::EnvFilter;
+
+struct MetricsUpstream {
+    inner: Arc<dyn Upstream>,
+    metrics: production::AppMetrics,
+    transport: &'static str,
+}
+
+impl Upstream for MetricsUpstream {
+    fn exchange(
+        &self,
+        message: serde_json::Value,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Vec<serde_json::Value>, sqring_gateway::GatewayError>,
+                > + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            let started = Instant::now();
+            let result = self.inner.exchange(message).await;
+            self.metrics
+                .upstream_latency
+                .with_label_values(&[self.transport])
+                .observe(started.elapsed().as_secs_f64());
+            result
+        })
+    }
+
+    fn subscribe_unsolicited(&self) -> Option<flume::Receiver<serde_json::Value>> {
+        self.inner.subscribe_unsolicited()
+    }
+}
 
 const MAX_DOWNSTREAM_LINE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -37,6 +77,7 @@ struct GatewayOptions {
 enum RunMode {
     Standalone(TransportMode),
     Gateway(GatewayOptions),
+    Configured(production::DeploymentConfig),
 }
 
 #[monoio::main(timer_enabled = true)]
@@ -61,20 +102,192 @@ async fn main() {
                 eprintln!("MCP gateway failed: {error}");
             }
         }
+        RunMode::Configured(config) => {
+            if let Err(error) = run_configured(config).await {
+                eprintln!("SQRing production server failed: {error}");
+                std::process::exit(1);
+            }
+        }
     }
 }
 
-async fn run_gateway_stdio(options: GatewayOptions) -> Result<(), String> {
-    let upstream: Arc<dyn Upstream> = match options.upstream {
-        GatewayUpstream::Stdio { program, args } => Arc::new(
-            StdioUpstream::spawn(&program, &args, Duration::from_secs(30))
+async fn run_configured(config: production::DeploymentConfig) -> Result<(), String> {
+    let filter = config
+        .tracing_filter
+        .clone()
+        .unwrap_or_else(|| "info".to_owned());
+    tracing_subscriber::fmt()
+        .json()
+        .with_env_filter(EnvFilter::try_new(filter).map_err(|error| error.to_string())?)
+        .try_init()
+        .map_err(|error| format!("failed to initialize tracing: {error}"))?;
+
+    let metrics = production::AppMetrics::new().map_err(|error| error.to_string())?;
+    let admission = production::AdmissionController::new(&config, metrics.clone());
+    let queue_capacity = NonZeroUsize::new(config.shard_queue_capacity)
+        .ok_or_else(|| "shard_queue_capacity must be positive".to_owned())?;
+    let shard_count = config.shard_count.unwrap_or(1);
+    let memory_config = MemoryStoreConfig {
+        max_records: config.memory.max_records_per_agent,
+        max_cache_entries: config.memory.max_cache_entries,
+        max_vector_dimensions: config.memory.max_vector_dimensions,
+        max_retrieve_limit: config.memory.max_retrieve_limit,
+        hot_tier: Some(HotTierConfig {
+            max_record_entries: config.memory.hot_record_entries,
+            max_tool_entries: config.memory.hot_tool_entries,
+            time_to_live: Duration::from_secs(config.memory.hot_ttl_seconds),
+        }),
+    };
+    let shard_config = ShardConfig {
+        shard_count: NonZeroUsize::new(shard_count)
+            .ok_or_else(|| "shard_count must be positive".to_owned())?,
+        queue_capacity,
+        memory: memory_config,
+    };
+    let shards = match &config.native_memory_dir {
+        Some(directory) => Some(
+            ShardedMemory::new_persistent(shard_config, directory)
                 .map_err(|error| error.to_string())?,
         ),
-        GatewayUpstream::Http { endpoint } => Arc::new(
-            HttpUpstream::new(endpoint, Duration::from_secs(30))
-                .map_err(|error| error.to_string())?,
+        None => Some(ShardedMemory::new(shard_config).map_err(|error| error.to_string())?),
+    };
+    for index in 0..shards.as_ref().map_or(0, ShardedMemory::shard_count) {
+        let label = index.to_string();
+        let persistence = sqring_persist::persistence_metrics();
+        let _ = persistence.wal_write_latency.with_label_values(&[&label]);
+        let _ = persistence.snapshot_duration.with_label_values(&[&label]);
+    }
+    let accepting = Arc::new(AtomicBool::new(true));
+    let health_shards = shards.clone();
+    let health_metrics = metrics.clone();
+    let health_accepting = accepting.clone();
+    let readiness = Arc::new(move || {
+        if !health_accepting.load(Ordering::Acquire) {
+            return false;
+        }
+        health_shards.as_ref().is_none_or(|shards| {
+            (0..shards.shard_count()).all(|index| {
+                let label = index.to_string();
+                match shards.snapshot(sqring_shard::ShardId(index)) {
+                    Ok(snapshot) => {
+                        health_metrics
+                            .shard_ready
+                            .with_label_values(&[&label])
+                            .set(i64::from(snapshot.ready));
+                        health_metrics
+                            .shard_processed
+                            .with_label_values(&[&label])
+                            .set(snapshot.processed.min(i64::MAX as u64) as i64);
+                        health_metrics
+                            .shard_generation
+                            .with_label_values(&[&label])
+                            .set(snapshot.generation.min(i64::MAX as u64) as i64);
+                        health_metrics
+                            .shard_restarts
+                            .with_label_values(&[&label])
+                            .set(snapshot.restarts.min(i64::MAX as u64) as i64);
+                        snapshot.ready
+                    }
+                    Err(_) => {
+                        health_metrics
+                            .shard_ready
+                            .with_label_values(&[&label])
+                            .set(0);
+                        false
+                    }
+                }
+            })
+        })
+    });
+    let control = production::HttpControl::new(
+        metrics.clone(),
+        admission.clone(),
+        config
+            .local_agent_id
+            .clone()
+            .unwrap_or_else(|| "local".to_owned()),
+        readiness,
+    );
+
+    let terminate = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGTERM, terminate.clone())
+        .map_err(|error| error.to_string())?;
+    signal_hook::flag::register(signal_hook::consts::SIGINT, terminate.clone())
+        .map_err(|error| error.to_string())?;
+    let (shutdown_tx, shutdown_rx) = flume::bounded(1);
+    let signal_flag = terminate.clone();
+    let signal_accepting = accepting.clone();
+    monoio::spawn(async move {
+        while !signal_flag.load(Ordering::Acquire) {
+            monoio::time::sleep(Duration::from_millis(20)).await;
+        }
+        signal_accepting.store(false, Ordering::Release);
+        let _ = shutdown_tx.send_async(()).await;
+    });
+
+    http::serve_controlled(&config.listen, config.listen_backlog, control, shutdown_rx)
+        .await
+        .map_err(|error| error.to_string())?;
+
+    let deadline = Instant::now() + Duration::from_secs(config.shutdown.grace_seconds);
+    while admission.counts() != (0, 0) && Instant::now() < deadline {
+        monoio::time::sleep(Duration::from_millis(10)).await;
+    }
+    if admission.counts() != (0, 0) {
+        metrics
+            .shutdown_events
+            .with_label_values(&["deadline_exceeded"])
+            .inc();
+        return Err("graceful shutdown deadline exceeded while draining requests".into());
+    }
+    if config.native_memory_dir.is_some() {
+        if let Some(shards) = &shards {
+            for index in 0..shards.shard_count() {
+                let started = Instant::now();
+                shards
+                    .snapshot_shard(sqring_shard::ShardId(index), OffsetDateTime::now_utc())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                tracing::info!(
+                    shard = index,
+                    elapsed_seconds = started.elapsed().as_secs_f64(),
+                    "published shutdown snapshot"
+                );
+            }
+        }
+    }
+    metrics
+        .shutdown_events
+        .with_label_values(&["drained"])
+        .inc();
+    tracing::info!("graceful shutdown drained requests and flushed native WAL");
+    drop(shards);
+    Ok(())
+}
+
+async fn run_gateway_stdio(options: GatewayOptions) -> Result<(), String> {
+    let metrics = production::AppMetrics::new().map_err(|error| error.to_string())?;
+    let (raw_upstream, transport): (Arc<dyn Upstream>, &'static str) = match options.upstream {
+        GatewayUpstream::Stdio { program, args } => (
+            Arc::new(
+                StdioUpstream::spawn(&program, &args, Duration::from_secs(30))
+                    .map_err(|error| error.to_string())?,
+            ),
+            "stdio",
+        ),
+        GatewayUpstream::Http { endpoint } => (
+            Arc::new(
+                HttpUpstream::new(endpoint, Duration::from_secs(30))
+                    .map_err(|error| error.to_string())?,
+            ),
+            "http",
         ),
     };
+    let upstream: Arc<dyn Upstream> = Arc::new(MetricsUpstream {
+        inner: raw_upstream,
+        metrics,
+        transport,
+    });
     let unsolicited = upstream.subscribe_unsolicited();
     if let Some(unsolicited) = unsolicited {
         std::thread::spawn(move || {
@@ -99,30 +312,68 @@ async fn run_gateway_stdio(options: GatewayOptions) -> Result<(), String> {
         memory_config,
     )
     .map_err(|error| error.to_string())?;
+    let persistence_enabled = options.persistence_directory.is_some();
     let memory = match options.persistence_directory {
         Some(directory) => ShardedMemory::new_persistent(shard_config, directory),
         None => ShardedMemory::new(shard_config),
     }
     .map_err(|error| error.to_string())?;
-    let gateway = Gateway::new(upstream, memory, options.cache_policies);
-    let context = RequestContext {
-        cache_agent_id: options.cache_agent_id,
-    };
+    let gateway = Gateway::new(upstream, memory.clone(), options.cache_policies);
+    let cache_agent_id = options.cache_agent_id;
+    let (input_tx, input_rx) = flume::bounded::<io::Result<Vec<u8>>>(128);
+    std::thread::spawn(move || {
+        let stdin = io::stdin();
+        let mut handle = stdin.lock();
+        loop {
+            let mut line = Vec::new();
+            let result = read_bounded_input_line(&mut handle, &mut line);
+            let ended = matches!(result, Ok(0));
+            if input_tx.send(result.map(|_| line)).is_err() || ended {
+                break;
+            }
+        }
+    });
+    let terminate = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGTERM, terminate.clone())
+        .map_err(|error| error.to_string())?;
+    signal_hook::flag::register(signal_hook::consts::SIGINT, terminate.clone())
+        .map_err(|error| error.to_string())?;
+    let (signal_tx, signal_rx) = flume::bounded(1);
+    let signal_flag = terminate.clone();
+    monoio::spawn(async move {
+        while !signal_flag.load(Ordering::Acquire) {
+            monoio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _ = signal_tx.send_async(()).await;
+    });
 
-    let stdin = io::stdin();
-    let mut handle = stdin.lock();
-    let mut line = Vec::new();
+    let mut received_signal = false;
     loop {
-        line.clear();
-        match read_bounded_input_line(&mut handle, &mut line) {
-            Ok(0) => break,
-            Ok(_) => {
+        if terminate.load(Ordering::Acquire) {
+            received_signal = true;
+            break;
+        }
+        let input = monoio::select! {
+            input = input_rx.recv_async() => Some(input),
+            _ = signal_rx.recv_async() => {
+                received_signal = true;
+                None
+            },
+        };
+        let Some(input) = input else { break };
+        match input {
+            Ok(Ok(line)) if line.is_empty() => break,
+            Ok(Ok(line)) => {
                 let message: serde_json::Value = match serde_json::from_slice(&line) {
                     Ok(message) => message,
                     Err(_) => {
                         println!("{}", mcp::json_rpc_input_error(mcp::MALFORMED_JSON));
                         continue;
                     }
+                };
+                let context = RequestContext {
+                    cache_agent_id: cache_agent_id.clone(),
+                    correlation_id: uuid::Uuid::new_v4().to_string(),
                 };
                 match gateway.handle(message.clone(), &context).await {
                     Ok(messages) => {
@@ -144,17 +395,36 @@ async fn run_gateway_stdio(options: GatewayOptions) -> Result<(), String> {
                     }
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            Ok(Err(error)) if error.kind() == io::ErrorKind::InvalidData => {
                 println!("{}", mcp::json_rpc_input_error(mcp::MALFORMED_JSON));
             }
-            Err(error) => return Err(error.to_string()),
+            Ok(Err(error)) => return Err(error.to_string()),
+            Err(_) => break,
         }
+    }
+    if received_signal && persistence_enabled {
+        for index in 0..memory.shard_count() {
+            memory
+                .snapshot_shard(sqring_shard::ShardId(index), OffsetDateTime::now_utc())
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    if received_signal {
+        eprintln!("SQRing graceful shutdown drained gateway calls and flushed native WAL");
     }
     Ok(())
 }
 
 fn parse_run_mode(args: impl IntoIterator<Item = String>) -> Result<RunMode, String> {
     let args = args.into_iter().collect::<Vec<_>>();
+    if args.first().is_some_and(|argument| argument == "--config") {
+        if args.len() != 2 {
+            return Err("--config requires exactly one JSON path".into());
+        }
+        return production::DeploymentConfig::load(std::path::Path::new(&args[1]))
+            .map(RunMode::Configured);
+    }
     if args.iter().any(|argument| {
         matches!(
             argument.as_str(),

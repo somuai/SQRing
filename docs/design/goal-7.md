@@ -160,10 +160,12 @@ security choice.
   the policy constants, so default and registered-buffer builds cannot silently
   diverge.
 
-The adversarial NOP and policy-counter APIs exist only under the dedicated
+The adversarial NOP and rejected-policy-counter APIs exist only under the dedicated
 `goal7-security-test`/`sqring-security-test` feature used by those CI jobs.
 Normal and production builds contain the guard and kernel restrictions but do
-not expose a callable bypass or pay a per-operation statistics increment.
+not expose a callable bypass. Goal 8 subsequently added a relaxed per-operation
+driver counter for its required Prometheus io_uring/fallback metrics; it does
+not weaken or bypass this policy.
 
 ## Goal 3 sweep anomaly investigation
 

@@ -84,6 +84,7 @@ fn call(id: u64, name: &str, arguments: Value) -> Value {
 fn context() -> RequestContext {
     RequestContext {
         cache_agent_id: "integration-agent".into(),
+        correlation_id: "integration-correlation".into(),
     }
 }
 

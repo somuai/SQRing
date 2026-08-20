@@ -9,7 +9,12 @@ pub(crate) mod thread_id;
 pub(crate) mod uring_detect;
 
 mod rand;
+mod operation_stats;
 pub use rand::thread_rng_n;
+pub use operation_stats::{runtime_operation_stats, RuntimeOperationStats};
+#[cfg(all(target_os = "linux", feature = "iouring"))]
+pub(crate) use operation_stats::record_iouring_operation;
+pub(crate) use operation_stats::record_legacy_operation;
 pub use uring_detect::{detect_uring, uring_capability, UringCapability};
 
 #[cfg(all(

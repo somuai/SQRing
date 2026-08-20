@@ -123,3 +123,34 @@ jobs:
         run: >-
           cargo test --locked -p sqring-persist --no-default-features
           --features legacy-runtime -- --nocapture --test-threads=1
+
+  goal8-container:
+    name: Goal 8 production container smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build locked multi-stage image
+        run: docker build --tag sqring:goal8 .
+      - name: Start under Docker default seccomp profile
+        run: |
+          container=$(docker run --detach --publish 38080:3000 sqring:goal8)
+          echo "container=$container" >> "$GITHUB_ENV"
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:38080/readyz; then
+              break
+            fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:38080/livez
+          curl --fail --silent http://127.0.0.1:38080/metrics | grep sqring_shard_ready
+          test "$(docker exec "$container" id -u)" -eq 10001
+          docker exec "$container" sh -c 'cd /etc/sqring && sha256sum --check seccomp-io-uring-overlay.sha256'
+          docker logs "$container" 2>&1 | grep 'falling back to legacy driver'
+      - name: SIGTERM drain and clean exit
+        run: |
+          docker stop --time 30 "$container"
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$container")" -eq 0
+      - name: Container logs
+        if: always()
+        run: docker logs "$container" 2>&1 || true

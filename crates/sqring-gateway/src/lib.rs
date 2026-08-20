@@ -23,6 +23,7 @@ use std::{
 };
 use thiserror::Error;
 use time::format_description::well_known::Rfc3339;
+use tracing::Instrument;
 
 const MAX_UPSTREAM_LINE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_UPSTREAM_HTTP_BYTES: usize = 4 * 1024 * 1024;
@@ -80,6 +81,7 @@ pub struct CachePolicy {
 #[derive(Debug, Clone)]
 pub struct RequestContext {
     pub cache_agent_id: String,
+    pub correlation_id: String,
 }
 
 pub struct Gateway {
@@ -118,6 +120,18 @@ impl Gateway {
         message: Value,
         context: &RequestContext,
     ) -> Result<Vec<Value>, GatewayError> {
+        let span = tracing::info_span!(
+            "sqring.gateway.request",
+            correlation_id = %context.correlation_id,
+        );
+        self.handle_traced(message, context).instrument(span).await
+    }
+
+    async fn handle_traced(
+        &self,
+        message: Value,
+        context: &RequestContext,
+    ) -> Result<Vec<Value>, GatewayError> {
         if let Some(batch) = message.as_array() {
             if batch.is_empty() {
                 return Err(GatewayError::InvalidRequest("JSON-RPC batch is empty"));
@@ -151,7 +165,15 @@ impl Gateway {
             Some("initialize") => self.initialize(message).await,
             Some("tools/list") => self.list_tools(message).await,
             Some("tools/call") => self.call_tool(message, context).await,
-            _ => self.upstream.exchange(message).await,
+            _ => {
+                self.upstream
+                    .exchange(message)
+                    .instrument(tracing::info_span!(
+                        "sqring.gateway.upstream",
+                        correlation_id = %context.correlation_id,
+                    ))
+                    .await
+            }
         }
     }
 
@@ -184,7 +206,7 @@ impl Gateway {
             .is_none();
         let mut discovery_messages =
             if inject && matches!(&*self.collision.lock().unwrap(), CollisionState::Unknown) {
-                self.ensure_reserved_names_are_free().await?
+                self.ensure_reserved_names_are_free(None).await?
             } else {
                 Vec::new()
             };
@@ -250,8 +272,14 @@ impl Gateway {
             .cloned()
             .unwrap_or_else(|| json!({}));
         if RESERVED_TOOL_NAMES.contains(&name.as_str()) {
-            let mut messages = self.ensure_reserved_names_are_free().await?;
-            let result = self.execute_memory_tool(&name, &arguments).await;
+            let mut messages = self.ensure_reserved_names_are_free(Some(context)).await?;
+            let result = self
+                .execute_memory_tool(&name, &arguments)
+                .instrument(tracing::info_span!(
+                    "sqring.gateway.shard",
+                    correlation_id = %context.correlation_id,
+                ))
+                .await;
             if let Some(id) = message.get("id").cloned() {
                 messages.push(json!({"jsonrpc":"2.0", "id": id, "result": result}));
             }
@@ -259,7 +287,7 @@ impl Gateway {
         }
 
         let Some(policy) = self.cache_policies.get(&name) else {
-            return self.upstream.exchange(message).await;
+            return self.upstream_exchange(message, context).await;
         };
         let key = ToolCallCacheKey::new(&context.cache_agent_id, &name, arguments);
         if let Ok(CacheLookup::Hit { result, .. }) = self.memory.cache_get(&key).await {
@@ -269,7 +297,7 @@ impl Gateway {
         }
 
         let expected_id = message.get("id").cloned();
-        let messages = self.upstream.exchange(message).await?;
+        let messages = self.upstream_exchange(message, context).await?;
         if let Some(result) = response_result(&messages, expected_id.as_ref()) {
             if is_valid_call_tool_result(result)
                 && result.get("isError").and_then(Value::as_bool) != Some(true)
@@ -280,7 +308,24 @@ impl Gateway {
         Ok(messages)
     }
 
-    async fn ensure_reserved_names_are_free(&self) -> Result<Vec<Value>, GatewayError> {
+    async fn upstream_exchange(
+        &self,
+        message: Value,
+        context: &RequestContext,
+    ) -> Result<Vec<Value>, GatewayError> {
+        self.upstream
+            .exchange(message)
+            .instrument(tracing::info_span!(
+                "sqring.gateway.upstream",
+                correlation_id = %context.correlation_id,
+            ))
+            .await
+    }
+
+    async fn ensure_reserved_names_are_free(
+        &self,
+        context: Option<&RequestContext>,
+    ) -> Result<Vec<Value>, GatewayError> {
         match &*self.collision.lock().unwrap() {
             CollisionState::Clear => return Ok(Vec::new()),
             CollisionState::Found(name) => {
@@ -299,7 +344,10 @@ impl Gateway {
                 "jsonrpc":"2.0", "id":"sqring-reserved-name-probe",
                 "method":"tools/list", "params":params
             });
-            let messages = self.upstream.exchange(probe).await?;
+            let messages = match context {
+                Some(context) => self.upstream_exchange(probe, context).await?,
+                None => self.upstream.exchange(probe).await?,
+            };
             notifications.extend(
                 messages
                     .iter()
@@ -1154,6 +1202,29 @@ mod tests {
     use sqring_memory::MemoryStoreConfig;
     use sqring_shard::ShardConfig;
     use std::num::NonZeroUsize;
+    use tracing_subscriber::fmt::{format::FmtSpan, MakeWriter};
+
+    #[derive(Clone)]
+    struct TraceWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for TraceWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for TraceWriter {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
 
     struct FakeUpstream {
         calls: Mutex<Vec<Value>>,
@@ -1190,6 +1261,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn correlation_id_is_present_in_gateway_and_upstream_spans() {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(TraceWriter(buffer.clone()))
+            .with_span_events(FmtSpan::NEW)
+            .without_time()
+            .finish();
+        let upstream = Arc::new(SequenceUpstream {
+            calls: Mutex::new(Vec::new()),
+        });
+        let gateway = Gateway::new(upstream, test_memory(), HashMap::new());
+        let context = RequestContext {
+            cache_agent_id: "trace-agent".into(),
+            correlation_id: "goal8-correlation-42".into(),
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            block_on(gateway.handle(
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                    "name":"memory_record","arguments":{
+                        "agent_id":"trace-agent","content":"trace me"
+                    }
+                }}),
+                &context,
+            ))
+            .unwrap();
+        });
+        let trace = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+        assert!(trace.contains("sqring.gateway.request"), "{trace}");
+        assert!(trace.contains("sqring.gateway.upstream"), "{trace}");
+        assert!(trace.contains("sqring.gateway.shard"), "{trace}");
+        assert!(
+            trace.matches("goal8-correlation-42").count() >= 3,
+            "{trace}"
+        );
+    }
+
     fn test_memory() -> ShardedMemory {
         ShardedMemory::new(ShardConfig {
             shard_count: NonZeroUsize::new(1).unwrap(),
@@ -1217,6 +1325,7 @@ mod tests {
         let gateway = Gateway::new(upstream.clone(), memory.clone(), HashMap::new());
         let context = RequestContext {
             cache_agent_id: "caller-a".into(),
+            correlation_id: "test-correlation".into(),
         };
         let request = json!({
             "jsonrpc":"2.0", "id":1, "method":"tools/call",
@@ -1243,6 +1352,7 @@ mod tests {
             json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
             &RequestContext {
                 cache_agent_id: "agent".into(),
+                correlation_id: "test-correlation".into(),
             },
         ))
         .unwrap_err();
@@ -1266,6 +1376,7 @@ mod tests {
             }}),
             &RequestContext {
                 cache_agent_id: "a".into(),
+                correlation_id: "test-correlation".into(),
             },
         ))
         .unwrap_err();
@@ -1292,6 +1403,7 @@ mod tests {
             ]),
             &RequestContext {
                 cache_agent_id: "a".into(),
+                correlation_id: "test-correlation".into(),
             },
         ))
         .unwrap();
@@ -1324,6 +1436,7 @@ mod tests {
             }}),
             &RequestContext {
                 cache_agent_id: "a".into(),
+                correlation_id: "test-correlation".into(),
             },
         ))
         .unwrap();

@@ -12,6 +12,7 @@ use std::{
 
 use monoio::buf::FixedBufferRegistry;
 use monoio::fs::{self, File, OpenOptions};
+use prometheus::{exponential_buckets, HistogramOpts, HistogramVec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqring_memory::{
@@ -30,6 +31,40 @@ pub const MAX_FRAME_PAYLOAD: usize = 8 * 1024 * 1024;
 pub const MAX_SNAPSHOT_PAYLOAD: usize = 512 * 1024 * 1024;
 const WAL_FIXED_BUFFER_SIZE: usize = 64 * 1024;
 const AUTO_CHECKPOINT_WAL_BYTES: u64 = 64 * 1024 * 1024;
+
+static PERSISTENCE_METRICS: std::sync::OnceLock<PersistenceMetrics> = std::sync::OnceLock::new();
+
+#[derive(Clone)]
+pub struct PersistenceMetrics {
+    pub wal_write_latency: HistogramVec,
+    pub snapshot_duration: HistogramVec,
+}
+
+pub fn persistence_metrics() -> &'static PersistenceMetrics {
+    PERSISTENCE_METRICS.get_or_init(|| {
+        let buckets = exponential_buckets(0.000_01, 2.0, 20).expect("valid histogram buckets");
+        PersistenceMetrics {
+            wal_write_latency: HistogramVec::new(
+                HistogramOpts::new(
+                    "sqring_wal_write_latency_seconds",
+                    "WAL append and durability-barrier latency",
+                )
+                .buckets(buckets.clone()),
+                &["shard"],
+            )
+            .expect("static WAL metric definition is valid"),
+            snapshot_duration: HistogramVec::new(
+                HistogramOpts::new(
+                    "sqring_snapshot_duration_seconds",
+                    "Atomic snapshot publication duration",
+                )
+                .buckets(buckets),
+                &["shard"],
+            )
+            .expect("static snapshot metric definition is valid"),
+        }
+    })
+}
 const MAX_WAL_FILE_BYTES: u64 =
     AUTO_CHECKPOINT_WAL_BYTES + MAX_FRAME_PAYLOAD as u64 + HEADER_LEN as u64 + TRAILER_LEN as u64;
 const MAX_SNAPSHOT_FILE_BYTES: u64 =
@@ -398,7 +433,12 @@ impl PersistentMemory {
             self.publish_snapshot(plan).await?;
         }
 
+        let wal_started = std::time::Instant::now();
         self.wal.append(&operation).await?;
+        persistence_metrics()
+            .wal_write_latency
+            .with_label_values(&[&self.wal.shard_id.to_string()])
+            .observe(wal_started.elapsed().as_secs_f64());
         let actual = apply_operation(&mut self.store, &operation)
             .map_err(|error| PersistError::Invariant(error.to_string()))?;
         if actual != expected {
@@ -419,6 +459,7 @@ impl PersistentMemory {
     }
 
     pub async fn publish_snapshot(&mut self, plan: SnapshotPlan) -> Result<(), PersistError> {
+        let snapshot_started = std::time::Instant::now();
         if plan.shard_id != self.wal.shard_id {
             return Err(PersistError::WrongSnapshotShard {
                 expected: self.wal.shard_id,
@@ -451,6 +492,10 @@ impl PersistentMemory {
         rewrite_file_atomically(&path, &bytes, true).await?;
         self.wal.compact_after(plan.sequence).await?;
         self.published_snapshot_sequence = Some(plan.sequence);
+        persistence_metrics()
+            .snapshot_duration
+            .with_label_values(&[&self.wal.shard_id.to_string()])
+            .observe(snapshot_started.elapsed().as_secs_f64());
         Ok(())
     }
 }
@@ -1300,6 +1345,35 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![3, 4]
         );
+    }
+
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
+    async fn persistence_histograms_observe_real_wal_and_snapshot_operations() {
+        let directory = tempfile::tempdir().unwrap();
+        let shard = 88;
+        let metrics = persistence_metrics();
+        let wal = metrics
+            .wal_write_latency
+            .with_label_values(&[&shard.to_string()]);
+        let snapshot = metrics
+            .snapshot_duration
+            .with_label_values(&[&shard.to_string()]);
+        let wal_before = wal.get_sample_count();
+        let snapshot_before = snapshot.get_sample_count();
+        let mut persistent =
+            PersistentMemory::recover(config(), directory.path(), shard, instant(10))
+                .await
+                .unwrap();
+        persistent
+            .record_at(input("metrics", Some(vec![1.0, 0.0])), instant(11))
+            .await
+            .unwrap();
+        let plan = persistent.begin_snapshot(instant(11));
+        persistent.publish_snapshot(plan).await.unwrap();
+        assert!(wal.get_sample_count() > wal_before);
+        assert!(snapshot.get_sample_count() > snapshot_before);
     }
 
     #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]

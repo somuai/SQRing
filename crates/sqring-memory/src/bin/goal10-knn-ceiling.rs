@@ -11,9 +11,11 @@ use std::{
 const DIMENSIONS: usize = 1_536;
 const K: usize = 10;
 const MIN_QUERIES_PER_SECOND: f64 = 100.0;
+const MIN_RECALL_AT_10: f64 = 0.95;
 const MAX_P99: Duration = Duration::from_millis(10);
 const MEASURED_QUERIES: usize = 100;
 const WARMUP_QUERIES: usize = 5;
+const RECALL_QUERIES: usize = 20;
 const INDEX_SIZES: &[usize] = &[1_000, 5_000, 10_000, 25_000, 50_000, 100_000];
 
 #[derive(Serialize)]
@@ -40,7 +42,9 @@ struct Workload {
     k: usize,
     measured_queries: usize,
     warmup_queries: usize,
+    recall_queries: usize,
     minimum_queries_per_second: f64,
+    minimum_recall_at_10: f64,
     maximum_p99_microseconds: u128,
 }
 
@@ -53,6 +57,9 @@ struct Row {
     p99_microseconds: f64,
     mean_microseconds: f64,
     queries_per_second: f64,
+    index_kind: &'static str,
+    recall_at_10: f64,
+    ann_memory_bytes: Option<usize>,
     acceptable: bool,
 }
 
@@ -79,6 +86,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             store.record(input)?;
         }
         let build_time = build_started.elapsed();
+        let index_kind = if store.ann_index_active("goal10-agent") {
+            "usearch-hnsw"
+        } else {
+            "exact-brute-force"
+        };
+        let image = store.export_image_at(time::OffsetDateTime::now_utc());
+        let recall_at_10 = measured_recall(&mut store, &image.records, &queries[..RECALL_QUERIES])?;
+        let ann_memory_bytes = store.ann_index_memory_usage("goal10-agent");
 
         for query in queries.iter().take(WARMUP_QUERIES) {
             verify_result(&store_retrieve(&mut store, query)?)?;
@@ -96,7 +111,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         latencies.sort_unstable();
         let p99 = percentile(&latencies, 0.99);
         let queries_per_second = MEASURED_QUERIES as f64 / elapsed.as_secs_f64();
-        let acceptable = p99 <= MAX_P99 && queries_per_second >= MIN_QUERIES_PER_SECOND;
+        let acceptable = p99 <= MAX_P99
+            && queries_per_second >= MIN_QUERIES_PER_SECOND
+            && recall_at_10 >= MIN_RECALL_AT_10;
         let mean = latencies.iter().map(Duration::as_nanos).sum::<u128>() as f64
             / MEASURED_QUERIES as f64
             / 1_000.0;
@@ -108,10 +125,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             p99_microseconds: micros(p99),
             mean_microseconds: mean,
             queries_per_second,
+            index_kind,
+            recall_at_10,
+            ann_memory_bytes,
             acceptable,
         });
         eprintln!(
-            "GOAL10_KNN size={index_size} p99_us={:.3} qps={queries_per_second:.3} acceptable={acceptable}",
+            "GOAL10_KNN size={index_size} index={index_kind} recall_at_10={recall_at_10:.4} p99_us={:.3} qps={queries_per_second:.3} acceptable={acceptable}",
             micros(p99)
         );
         if !acceptable {
@@ -148,7 +168,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             k: K,
             measured_queries: MEASURED_QUERIES,
             warmup_queries: WARMUP_QUERIES,
+            recall_queries: RECALL_QUERIES,
             minimum_queries_per_second: MIN_QUERIES_PER_SECOND,
+            minimum_recall_at_10: MIN_RECALL_AT_10,
             maximum_p99_microseconds: MAX_P99.as_micros(),
         },
         rows,
@@ -160,6 +182,63 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("{json}");
     Ok(())
+}
+
+fn measured_recall(
+    store: &mut MemoryStore,
+    records: &[sqring_memory::StoredRecord],
+    queries: &[Vec<f32>],
+) -> Result<f64, Box<dyn std::error::Error>> {
+    let mut overlap = 0_usize;
+    for query in queries {
+        let mut exact = records
+            .iter()
+            .filter_map(|stored| {
+                stored
+                    .vector
+                    .as_ref()
+                    .map(|vector| (stored.record.id, exact_cosine_similarity(query, vector)))
+            })
+            .collect::<Vec<_>>();
+        exact.sort_by(|left, right| {
+            right
+                .1
+                .total_cmp(&left.1)
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        exact.truncate(K);
+        let actual = store_retrieve(store, query)?;
+        let actual_ids = actual
+            .iter()
+            .map(|entry| entry.record.id)
+            .collect::<std::collections::HashSet<_>>();
+        overlap += exact
+            .iter()
+            .filter(|(record_id, _)| actual_ids.contains(record_id))
+            .count();
+    }
+    Ok(overlap as f64 / (queries.len() * K) as f64)
+}
+
+fn exact_cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
+    let (dot, left_norm, right_norm) = left.iter().zip(right).fold(
+        (0.0_f64, 0.0_f64, 0.0_f64),
+        |(dot, left_norm, right_norm), (left, right)| {
+            let left = f64::from(*left);
+            let right = f64::from(*right);
+            (
+                dot + left * right,
+                left_norm + left * left,
+                right_norm + right * right,
+            )
+        },
+    );
+    let denominator = left_norm.sqrt() * right_norm.sqrt();
+    if denominator == 0.0 {
+        0.0
+    } else {
+        (dot / denominator) as f32
+    }
 }
 
 fn store_retrieve(

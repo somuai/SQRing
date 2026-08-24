@@ -16,8 +16,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
+use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
 
 pub type RecordId = u64;
+
+/// Exact search remains preferable through the largest measured passing row.
+/// Goal 10's Linux baseline first failed at 5,000 records, so agents switch to
+/// the derived ANN accelerator only after the 1,000-record exact-search row.
+const ANN_MIN_INDEXED_RECORDS: usize = 1_001;
+const ANN_CONNECTIVITY: usize = 16;
+const ANN_EXPANSION_ADD: usize = 256;
+const ANN_EXPANSION_SEARCH: usize = 512;
+const ANN_MIN_CANDIDATES: usize = 512;
+const ANN_CANDIDATE_MULTIPLIER: usize = 32;
 
 /// Retention and resource limits for the in-memory reference implementation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,6 +209,10 @@ struct HotTier {
     stats: HotTierStats,
 }
 
+struct AnnIndex {
+    index: Index,
+}
+
 impl HotTier {
     fn new(config: &HotTierConfig) -> Self {
         Self {
@@ -222,6 +237,7 @@ pub struct MemoryStore {
     agent_records: HashMap<String, Vec<RecordId>>,
     embeddings: HashMap<RecordId, Vec<f32>>,
     agent_dimensions: HashMap<String, usize>,
+    ann_indexes: HashMap<String, AnnIndex>,
     cache: HashMap<String, CacheEntry>,
     hot_tier: Option<HotTier>,
     _single_threaded: PhantomData<Rc<()>>,
@@ -239,6 +255,7 @@ impl MemoryStore {
             agent_records: HashMap::new(),
             embeddings: HashMap::new(),
             agent_dimensions: HashMap::new(),
+            ann_indexes: HashMap::new(),
             cache: HashMap::new(),
             hot_tier,
             _single_threaded: PhantomData,
@@ -379,6 +396,8 @@ impl MemoryStore {
             );
         }
 
+        store.rebuild_all_ann_indexes();
+
         Ok(store)
     }
 
@@ -436,6 +455,7 @@ impl MemoryStore {
             self.embeddings.insert(id, vector);
         }
         self.next_record_id += 1;
+        self.refresh_ann_after_insert(&record.agent_id, id);
 
         Ok(record)
     }
@@ -495,36 +515,75 @@ impl MemoryStore {
                 .collect()),
             Some(query_vector) => {
                 self.validate_vector_for_agent(agent_id, query_vector)?;
-                let mut matches = Vec::new();
-                for id in record_ids {
-                    let Some(embedding) = self.embeddings.get(&id).cloned() else {
-                        continue;
-                    };
-                    let Some(record) = self.resolve_record(id) else {
-                        continue;
-                    };
-                    let similarity = cosine_similarity(query_vector, &embedding)?;
-                    matches.push(RetrievedRecord {
-                        record,
-                        similarity: Some(similarity),
-                    });
+                if let Some(matches) = self.retrieve_ann(agent_id, query_vector, limit)? {
+                    return Ok(matches);
                 }
-
-                matches.sort_by(|left, right| {
-                    right
-                        .similarity
-                        .expect("semantic matches always have a similarity")
-                        .total_cmp(
-                            &left
-                                .similarity
-                                .expect("semantic matches always have a similarity"),
-                        )
-                        .then_with(|| left.record.id.cmp(&right.record.id))
-                });
-                matches.truncate(limit);
-                Ok(matches)
+                self.retrieve_brute_force(record_ids, query_vector, limit)
             }
         }
+    }
+
+    fn retrieve_brute_force(
+        &mut self,
+        record_ids: Vec<RecordId>,
+        query_vector: &[f32],
+        limit: usize,
+    ) -> Result<Vec<RetrievedRecord>, MemoryError> {
+        let mut matches = Vec::new();
+        for id in record_ids {
+            let Some(embedding) = self.embeddings.get(&id).cloned() else {
+                continue;
+            };
+            let Some(record) = self.resolve_record(id) else {
+                continue;
+            };
+            let similarity = cosine_similarity(query_vector, &embedding)?;
+            matches.push(RetrievedRecord {
+                record,
+                similarity: Some(similarity),
+            });
+        }
+        sort_and_truncate_matches(&mut matches, limit);
+        Ok(matches)
+    }
+
+    fn retrieve_ann(
+        &mut self,
+        agent_id: &str,
+        query_vector: &[f32],
+        limit: usize,
+    ) -> Result<Option<Vec<RetrievedRecord>>, MemoryError> {
+        let Some(ann) = self.ann_indexes.get(agent_id) else {
+            return Ok(None);
+        };
+        let candidate_count = limit
+            .saturating_mul(ANN_CANDIDATE_MULTIPLIER)
+            .max(ANN_MIN_CANDIDATES)
+            .min(ann.index.size());
+        let candidate_ids = match ann.index.search(query_vector, candidate_count) {
+            Ok(found) => found.keys,
+            Err(_) => {
+                // ANN is derived state. A library failure must preserve the
+                // authoritative record operation by falling back to exact KNN.
+                self.ann_indexes.remove(agent_id);
+                return Ok(None);
+            }
+        };
+        let mut matches = Vec::with_capacity(candidate_ids.len());
+        for id in candidate_ids {
+            let Some(embedding) = self.embeddings.get(&id).cloned() else {
+                continue;
+            };
+            let Some(record) = self.resolve_record(id) else {
+                continue;
+            };
+            matches.push(RetrievedRecord {
+                record,
+                similarity: Some(cosine_similarity(query_vector, &embedding)?),
+            });
+        }
+        sort_and_truncate_matches(&mut matches, limit);
+        Ok(Some(matches))
     }
 
     pub fn cache_put(
@@ -639,6 +698,19 @@ impl MemoryStore {
         self.embeddings.len()
     }
 
+    /// Reports whether an agent has crossed Goal 10's measured exact-search
+    /// fallback threshold and has a live derived ANN accelerator.
+    pub fn ann_index_active(&self, agent_id: &str) -> bool {
+        self.ann_indexes.contains_key(agent_id)
+    }
+
+    /// Approximate bytes owned by the derived ANN graph/vector allocations.
+    pub fn ann_index_memory_usage(&self, agent_id: &str) -> Option<usize> {
+        self.ann_indexes
+            .get(agent_id)
+            .map(|ann| ann.index.memory_usage())
+    }
+
     pub fn cache_len(&self) -> usize {
         self.cache.len()
     }
@@ -709,11 +781,102 @@ impl MemoryStore {
             self.agent_records.remove(&agent_id);
         }
         self.embeddings.remove(&record_id);
+        let ann_remove_failed = self
+            .ann_indexes
+            .get(&agent_id)
+            .is_some_and(|ann| ann.index.remove(record_id).is_err());
+        if ann_remove_failed || self.agent_indexed_record_count(&agent_id) < ANN_MIN_INDEXED_RECORDS
+        {
+            self.ann_indexes.remove(&agent_id);
+        }
         if let Some(hot_tier) = &mut self.hot_tier {
             hot_tier.records.invalidate(&record_id);
         }
         self.refresh_agent_dimension(&agent_id);
         Some(record)
+    }
+
+    fn refresh_ann_after_insert(&mut self, agent_id: &str, record_id: RecordId) {
+        let Some(vector) = self.embeddings.get(&record_id) else {
+            return;
+        };
+        if let Some(ann) = self.ann_indexes.get(agent_id) {
+            let grow_failed = if ann.index.size() >= ann.index.capacity() {
+                let next_capacity = ann
+                    .index
+                    .capacity()
+                    .saturating_mul(2)
+                    .min(self.config.max_records)
+                    .max(ann.index.size() + 1);
+                ann.index.reserve(next_capacity).is_err()
+            } else {
+                false
+            };
+            if grow_failed || ann.index.add(record_id, vector).is_err() {
+                self.ann_indexes.remove(agent_id);
+            }
+            return;
+        }
+        if self.agent_indexed_record_count(agent_id) >= ANN_MIN_INDEXED_RECORDS {
+            self.rebuild_ann_index(agent_id);
+        }
+    }
+
+    fn agent_indexed_record_count(&self, agent_id: &str) -> usize {
+        self.agent_records.get(agent_id).map_or(0, |record_ids| {
+            record_ids
+                .iter()
+                .filter(|record_id| self.embeddings.contains_key(record_id))
+                .count()
+        })
+    }
+
+    fn rebuild_all_ann_indexes(&mut self) {
+        let agents = self.agent_records.keys().cloned().collect::<Vec<_>>();
+        for agent_id in agents {
+            if self.agent_indexed_record_count(&agent_id) >= ANN_MIN_INDEXED_RECORDS {
+                self.rebuild_ann_index(&agent_id);
+            }
+        }
+    }
+
+    fn rebuild_ann_index(&mut self, agent_id: &str) {
+        let Some(dimensions) = self.agent_dimensions.get(agent_id).copied() else {
+            return;
+        };
+        let Some(record_ids) = self.agent_records.get(agent_id) else {
+            return;
+        };
+        let options = IndexOptions {
+            dimensions,
+            metric: MetricKind::Cos,
+            quantization: ScalarKind::F32,
+            connectivity: ANN_CONNECTIVITY,
+            expansion_add: ANN_EXPANSION_ADD,
+            expansion_search: ANN_EXPANSION_SEARCH,
+            multi: false,
+        };
+        let Ok(index) = Index::new(&options) else {
+            return;
+        };
+        let indexed_count = self.agent_indexed_record_count(agent_id);
+        let initial_capacity = indexed_count
+            .saturating_mul(2)
+            .min(self.config.max_records)
+            .max(indexed_count);
+        if index.reserve(initial_capacity).is_err() {
+            return;
+        }
+        for record_id in record_ids {
+            let Some(vector) = self.embeddings.get(record_id) else {
+                continue;
+            };
+            if index.add(*record_id, vector).is_err() {
+                return;
+            }
+        }
+        self.ann_indexes
+            .insert(agent_id.to_owned(), AnnIndex { index });
     }
 
     fn refresh_agent_dimension(&mut self, agent_id: &str) {
@@ -754,6 +917,21 @@ impl MemoryStore {
         }
         record
     }
+}
+
+fn sort_and_truncate_matches(matches: &mut Vec<RetrievedRecord>, limit: usize) {
+    matches.sort_by(|left, right| {
+        right
+            .similarity
+            .expect("semantic matches always have a similarity")
+            .total_cmp(
+                &left
+                    .similarity
+                    .expect("semantic matches always have a similarity"),
+            )
+            .then_with(|| left.record.id.cmp(&right.record.id))
+    });
+    matches.truncate(limit);
 }
 
 fn validate_config(config: &MemoryStoreConfig) -> Result<(), MemoryError> {
@@ -1677,7 +1855,96 @@ mod tests {
         );
     }
 
+    fn ann_test_vector(seed: u64) -> Vec<f32> {
+        let mut state = seed ^ 0x9e37_79b9_7f4a_7c15;
+        (0..4)
+            .map(|_| {
+                state ^= state >> 12;
+                state ^= state << 25;
+                state ^= state >> 27;
+                let bits = state.wrapping_mul(0x2545_f491_4f6c_dd1d);
+                ((bits >> 40) as f32) / ((1_u32 << 24) as f32) * 2.0 - 1.0
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ann_activates_only_above_exact_fallback_and_tracks_removal() {
+        let mut store = MemoryStore::new(MemoryStoreConfig {
+            max_records: ANN_MIN_INDEXED_RECORDS,
+            max_retrieve_limit: 10,
+            ..config()
+        })
+        .unwrap();
+        let mut oldest_id = 0;
+        for index in 0..ANN_MIN_INDEXED_RECORDS {
+            let record = store
+                .record(input(
+                    "agent",
+                    "indexed",
+                    Some(ann_test_vector(index as u64 + 1)),
+                ))
+                .unwrap();
+            if index == 0 {
+                oldest_id = record.id;
+            }
+            if index + 1 < ANN_MIN_INDEXED_RECORDS {
+                assert!(!store.ann_index_active("agent"));
+            }
+        }
+        assert!(store.ann_index_active("agent"));
+        assert!(store.ann_index_memory_usage("agent").unwrap() > 0);
+        let image = store.export_image_at(instant(10));
+        let restored = MemoryStore::from_image(store.config().clone(), image, instant(10)).unwrap();
+        assert!(restored.ann_index_active("agent"));
+
+        let replacement = store
+            .record(input("agent", "replacement", Some(ann_test_vector(50_000))))
+            .unwrap();
+        assert!(store.ann_index_active("agent"));
+        assert!(!store.record_delete("agent", oldest_id).unwrap());
+        assert!(store.record_delete("agent", replacement.id).unwrap());
+        assert!(!store.ann_index_active("agent"));
+        let result = store
+            .retrieve("agent", Some(&ann_test_vector(7)), 10)
+            .unwrap();
+        assert_eq!(result.len(), 10);
+        assert!(result
+            .iter()
+            .all(|entry| entry.record.id != oldest_id && entry.record.id != replacement.id));
+    }
+
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4))]
+
+        #[test]
+        fn ann_results_retain_high_recall_against_exact_ground_truth(query_seed in any::<u64>()) {
+            let mut store = MemoryStore::new(MemoryStoreConfig {
+                max_records: ANN_MIN_INDEXED_RECORDS,
+                max_retrieve_limit: 10,
+                ..config()
+            }).unwrap();
+            let mut vectors = Vec::with_capacity(ANN_MIN_INDEXED_RECORDS);
+            for index in 0..ANN_MIN_INDEXED_RECORDS {
+                let vector = ann_test_vector(index as u64 + 1);
+                let record = store.record(input("agent", "indexed", Some(vector.clone()))).unwrap();
+                vectors.push((record.id, vector));
+            }
+            prop_assert!(store.ann_index_active("agent"));
+            let query = ann_test_vector(query_seed);
+            let actual = store.retrieve("agent", Some(&query), 10).unwrap();
+            let actual_ids = actual.iter().map(|entry| entry.record.id).collect::<std::collections::HashSet<_>>();
+
+            let mut exact = vectors
+                .iter()
+                .map(|(id, vector)| (*id, cosine_similarity(&query, vector).unwrap()))
+                .collect::<Vec<_>>();
+            exact.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+            exact.truncate(10);
+            let overlap = exact.iter().filter(|(id, _)| actual_ids.contains(id)).count();
+            prop_assert!(overlap >= 9, "recall@10 was {}", overlap as f64 / 10.0);
+        }
+
         #[test]
         fn recent_retrieval_is_reverse_append_order(contents in prop::collection::vec("[a-z]{1,8}", 1..8)) {
             let mut store = MemoryStore::new(config()).unwrap();

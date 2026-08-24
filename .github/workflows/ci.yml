@@ -124,6 +124,17 @@ jobs:
           path: |
             goal9-mcp-message-sizes.json
             goal9-advanced-io-uring.json
+      - name: Goal 10 brute-force KNN ceiling measurement
+        if: runner.os == 'Linux'
+        run: >-
+          cargo run --locked --release -p sqring-memory
+          --bin goal10-knn-ceiling -- goal10-knn-ceiling.json
+      - name: Upload Goal 10 pre-ANN measurement
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: goal10-knn-ceiling
+          path: goal10-knn-ceiling.json
       - name: Goal 6 macOS kqueue evidence note
         if: runner.os == 'Linux'
         run: echo "macOS kqueue parity runs in the dedicated goal6-kqueue job"

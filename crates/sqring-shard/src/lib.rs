@@ -270,7 +270,7 @@ impl ShardStatus {
             shard: self.shard,
             generation: self.generation.load(Ordering::SeqCst),
             restarts: self.restarts.load(Ordering::SeqCst),
-            processed: self.processed.load(Ordering::Relaxed),
+            processed: self.processed.load(Ordering::Acquire),
             ready: self.ready.load(Ordering::SeqCst),
             affinity_pinned: self.affinity_pinned.load(Ordering::SeqCst),
         }
@@ -982,7 +982,6 @@ async fn run_generation(
         // Deliberately do not catch dispatch panics here. They must unwind the
         // monoio runtime generation and reach the outer shard supervisor.
         dispatch(&mut store, command, record_id_offset, &status).await;
-        status.processed.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -1108,7 +1107,7 @@ async fn dispatch(
                         .await
                 }
             };
-            drop(reply.send(result));
+            reply_completed(status, &reply, result);
         }
         Command::RecordDelete {
             agent_id,
@@ -1130,7 +1129,7 @@ async fn dispatch(
                         .await,
                 ),
             };
-            drop(reply.send(result));
+            reply_completed(status, &reply, result);
         }
         Command::Retrieve {
             agent_id,
@@ -1156,7 +1155,7 @@ async fn dispatch(
                     })
                     .collect()
             });
-            drop(reply.send(result));
+            reply_completed(status, &reply, result);
         }
         Command::CachePut {
             key,
@@ -1175,7 +1174,7 @@ async fn dispatch(
                     store.cache_put_at(key, result, ttl, now).await,
                 ),
             };
-            drop(reply.send(result));
+            reply_completed(status, &reply, result);
         }
         Command::CacheGet {
             key, now, reply, ..
@@ -1186,7 +1185,7 @@ async fn dispatch(
                     persist_or_restart(status.shard, store.cache_get_at(&key, now))
                 }
             };
-            drop(reply.send(result));
+            reply_completed(status, &reply, result);
         }
         Command::CacheDelete { key, reply, .. } => {
             let result = match store {
@@ -1196,7 +1195,7 @@ async fn dispatch(
                     store.cache_delete(key, OffsetDateTime::now_utc()).await,
                 ),
             };
-            drop(reply.send(result));
+            reply_completed(status, &reply, result);
         }
         Command::Snapshot { now, reply, .. } => {
             let result = match store {
@@ -1211,7 +1210,7 @@ async fn dispatch(
                         .map(|()| sequence)
                 }
             };
-            drop(reply.send(result));
+            reply_completed(status, &reply, result);
         }
         #[cfg(any(test, feature = "test-support"))]
         Command::RecordThenPanic {
@@ -1257,6 +1256,15 @@ async fn dispatch(
         }
         Command::Shutdown => unreachable!("shutdown is handled outside dispatch"),
     }
+}
+
+fn reply_completed<T>(status: &ShardStatus, reply: &Sender<T>, result: T) {
+    // Publish completion before waking the caller. Any caller that has received
+    // its reply can therefore use `snapshot().processed` as authoritative
+    // evidence that this command was counted; the previous post-dispatch
+    // increment left a scheduling window where a completed call still read 0.
+    status.processed.fetch_add(1, Ordering::Release);
+    drop(reply.send(result));
 }
 
 async fn persistent_record_with_reserved_public_id(
@@ -1456,6 +1464,23 @@ mod tests {
         ];
         let actual = agents.map(|agent| router.shard_for_agent(agent).0);
         assert_eq!(actual, [0, 6, 1, 0, 4]);
+    }
+
+    #[test]
+    fn receiving_a_reply_implies_processed_counter_is_published() {
+        let sharded = ShardedMemory::new(shard_config(1)).unwrap();
+        let shard = ShardId(0);
+        let key = ToolCallCacheKey::new("counter-agent", "tool", json!({"key": 1}));
+        let before = sharded.snapshot(shard).unwrap().processed;
+        for expected_delta in 1..=100 {
+            let lookup = block_on(sharded.cache_get(&key)).unwrap();
+            assert_eq!(lookup, CacheLookup::Miss);
+            assert_eq!(
+                sharded.snapshot(shard).unwrap().processed,
+                before + expected_delta,
+                "a delivered reply must not race its completion counter"
+            );
+        }
     }
 
     proptest! {

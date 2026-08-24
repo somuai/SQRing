@@ -195,6 +195,14 @@ struct ShardStatus {
     record_id_high_water: AtomicU64,
     lifecycle: Mutex<Lifecycle>,
     changed: Condvar,
+    #[cfg(any(test, feature = "test-support"))]
+    restart_gate: Mutex<Option<RestartGate>>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+struct RestartGate {
+    entered: std::sync::mpsc::SyncSender<()>,
+    release: std::sync::mpsc::Receiver<()>,
 }
 
 impl ShardStatus {
@@ -213,6 +221,8 @@ impl ShardStatus {
                 ready: false,
             }),
             changed: Condvar::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            restart_gate: Mutex::new(None),
         }
     }
 
@@ -236,6 +246,23 @@ impl ShardStatus {
         self.generation.store(generation, Ordering::SeqCst);
         self.ready.store(true, Ordering::SeqCst);
         self.changed.notify_all();
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn pause_restarting_if_requested(&self) {
+        let gate = self
+            .restart_gate
+            .lock()
+            .expect("restart-gate lock is not poisoned")
+            .take();
+        if let Some(gate) = gate {
+            gate.entered
+                .send(())
+                .expect("restart observer is listening");
+            gate.release
+                .recv_timeout(Duration::from_secs(5))
+                .expect("restart controller releases the shard");
+        }
     }
 
     fn snapshot(&self) -> ShardSnapshot {
@@ -648,6 +675,38 @@ impl ShardedMemory {
                 created_at,
                 entered,
                 release,
+                restart_gate: None,
+                reply,
+            }
+        })
+        .await
+    }
+
+    /// Test-only fault seam that pauses the supervisor after it marks the
+    /// victim unavailable and before it constructs the replacement runtime.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub async fn record_then_panic_with_restart_pause(
+        &self,
+        input: RecordInput,
+        created_at: OffsetDateTime,
+        entered: std::sync::mpsc::SyncSender<CrashObserved>,
+        release: std::sync::mpsc::Receiver<()>,
+        restart_entered: std::sync::mpsc::SyncSender<()>,
+        restart_release: std::sync::mpsc::Receiver<()>,
+    ) -> Result<MemoryRecord, ShardError> {
+        let agent_id = input.agent_id.clone();
+        self.call(&agent_id, move |generation, reply| {
+            Command::RecordThenPanic {
+                generation,
+                input,
+                created_at,
+                entered,
+                release,
+                restart_gate: Some(RestartGate {
+                    entered: restart_entered,
+                    release: restart_release,
+                }),
                 reply,
             }
         })
@@ -866,6 +925,8 @@ fn shard_thread(
                 // fully unwound before this outer supervisor starts a new
                 // runtime generation on the same shard thread.
                 status.mark_restarting();
+                #[cfg(any(test, feature = "test-support"))]
+                status.pause_restarting_if_requested();
                 if !consume_restart_budget(&status) {
                     return;
                 }
@@ -969,13 +1030,14 @@ enum Command {
         now: OffsetDateTime,
         reply: Sender<Result<u64, ShardError>>,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     RecordThenPanic {
         generation: u64,
         input: RecordInput,
         created_at: OffsetDateTime,
         entered: std::sync::mpsc::SyncSender<CrashObserved>,
         release: std::sync::mpsc::Receiver<()>,
+        restart_gate: Option<RestartGate>,
         reply: Sender<Result<MemoryRecord, ShardError>>,
     },
     Shutdown,
@@ -991,7 +1053,7 @@ impl Command {
             | Self::CacheGet { generation, .. }
             | Self::CacheDelete { generation, .. }
             | Self::Snapshot { generation, .. } => Some(*generation),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::RecordThenPanic { generation, .. } => Some(*generation),
             Self::Shutdown => None,
         }
@@ -1012,7 +1074,7 @@ impl Command {
             Self::CacheGet { reply, .. } => drop(reply.send(Err(error()))),
             Self::CacheDelete { reply, .. } => drop(reply.send(Err(error()))),
             Self::Snapshot { reply, .. } => drop(reply.send(Err(error()))),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::RecordThenPanic { reply, .. } => drop(reply.send(Err(error()))),
             Self::Shutdown => {}
         }
@@ -1151,13 +1213,14 @@ async fn dispatch(
             };
             drop(reply.send(result));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         Command::RecordThenPanic {
             generation,
             input,
             created_at,
             entered,
             release,
+            restart_gate,
             reply: _,
         } => {
             let record = match store {
@@ -1184,6 +1247,12 @@ async fn dispatch(
             release
                 .recv_timeout(Duration::from_secs(5))
                 .expect("chaos controller releases the victim");
+            if let Some(restart_gate) = restart_gate {
+                *status
+                    .restart_gate
+                    .lock()
+                    .expect("restart-gate lock is not poisoned") = Some(restart_gate);
+            }
             panic!("injected shard panic after mutation and before reply");
         }
         Command::Shutdown => unreachable!("shutdown is handled outside dispatch"),
@@ -1309,11 +1378,11 @@ fn public_retrieved_record(
     Ok(record)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CrashObserved {
-    generation: u64,
-    record_id: RecordId,
+pub struct CrashObserved {
+    pub generation: u64,
+    pub record_id: RecordId,
 }
 
 #[cfg(test)]

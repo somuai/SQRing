@@ -6,6 +6,7 @@ use serde::Deserialize;
 use std::{
     collections::HashMap,
     fs,
+    future::Future,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -536,6 +537,14 @@ impl AdmissionController {
         *current += 1;
         self.inner.metrics.in_flight.set(*current as i64);
         Some(RequestPermit(self.inner.clone()))
+    }
+
+    /// Runs one operation while holding the same request permit used by the
+    /// production HTTP dispatcher. The guard remains alive across every
+    /// `.await` and drops for both ordinary and typed-error results.
+    pub async fn run_admitted<T>(&self, operation: impl Future<Output = T>) -> Option<T> {
+        let _permit = self.try_request()?;
+        Some(operation.await)
     }
 
     pub fn rate_limit_at(&self, agent_id: &str, now: Duration) -> RateLimitDecision {

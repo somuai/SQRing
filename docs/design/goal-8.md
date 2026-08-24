@@ -148,6 +148,13 @@ default or use `seccomp=unconfined`.
 - Request-queue and preconnected connection-burst tests exceed both configured
   caps, require bounded explicit rejections, assert live/in-flight counters
   return to zero, and verify a subsequent health/MCP request succeeds.
+- A cross-goal fault test runs request dispatch through the same
+  `AdmissionController::run_admitted` wrapper used by production HTTP, then
+  injects Goal 4's after-mutation/before-reply shard panic. A deterministic
+  test-only supervisor gate pauses after `ready=false` is published and before
+  replacement construction, so the test can require a released request permit,
+  `/readyz` 503 during the restart, and `/readyz` 200 after the new generation.
+  It uses a predeclared 100-run batch with no failed-trial retry.
 - A tracing capture test requires one correlation ID at downstream, gateway,
   upstream, and completion spans, with no ID in cache keys or metric labels.
 - The production SIGTERM test repeats the drain/recover sequence at least 50
@@ -201,6 +208,17 @@ audit-log coverage.
   reset/broken-pipe client outcomes; it was rejected, not counted as evidence,
   and the server rejection path was changed from one spawned task per rejected
   socket to an inline bounded write.
+- The Goal 4/Goal 8 intersection test passed
+  `GOAL8_SHARD_PANIC_ADMISSION 100/100` in a predeclared batch without retries.
+  On every run the request permit and `sqring_in_flight_requests` gauge were
+  one while the faulted call was paused, returned to zero after the caller got
+  `ShardPanicked`, `/readyz` returned 503 while the supervisor was held after
+  publishing not-ready, and returned 200 after generation recovery. The first
+  preliminary harness run was rejected at run 28 because it sampled the
+  separate readiness HTTP connection's RAII counter immediately after client
+  EOF but before the server task had dropped that connection guard; replacing
+  that instantaneous sample with a bounded zero-count watchdog removed the
+  observer race without retrying or relaxing any shard/in-flight assertion.
 - The Prometheus endpoint exposes real shard health/load plus request, upstream,
   driver, WAL, snapshot, admission, and shutdown families. Dedicated
   persistence tests prove the WAL and snapshot histograms advance only around

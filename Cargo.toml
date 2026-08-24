@@ -52,6 +52,7 @@ proptest = "1.7"
 futures-lite = "2.6"
 tempfile = "3.23"
 libc = "0.2"
+sqring-shard = { path = "crates/sqring-shard", features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 io-uring = "0.6"

@@ -24,6 +24,7 @@ legacy-runtime = [
     "sqring-persist/legacy-runtime",
 ]
 registered-buffers = ["sqring-persist/registered-buffers"]
+test-support = []
 
 [dependencies]
 core_affinity = "0.8.3"

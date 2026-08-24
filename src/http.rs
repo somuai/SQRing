@@ -237,32 +237,41 @@ async fn handle_controlled_connection(
                 Ok(body) => prometheus_response(body),
                 Err(_) => plain_response(StatusCode::INTERNAL_SERVER_ERROR, None),
             }
-        } else if let Some(_request) = control.admission.try_request() {
-            let decision = control
-                .admission
-                .rate_limit_at(&agent_id, control.elapsed());
-            if !decision.allowed {
-                let mut response = plain_response(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    Some(b"rate limited".to_vec()),
-                );
-                let seconds = decision.retry_after.as_secs().max(1).to_string();
-                if let Ok(value) = seconds.parse() {
-                    response.headers_mut().insert(header::RETRY_AFTER, value);
-                }
-                response
-            } else {
-                handle_filled_request(&mut codec, request, &state).await
-            }
         } else {
-            let mut response = plain_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                Some(b"overloaded".to_vec()),
-            );
-            response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
-            response
+            match control
+                .admission
+                .run_admitted(async {
+                    let decision = control
+                        .admission
+                        .rate_limit_at(&agent_id, control.elapsed());
+                    if !decision.allowed {
+                        let mut response = plain_response(
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Some(b"rate limited".to_vec()),
+                        );
+                        let seconds = decision.retry_after.as_secs().max(1).to_string();
+                        if let Ok(value) = seconds.parse() {
+                            response.headers_mut().insert(header::RETRY_AFTER, value);
+                        }
+                        response
+                    } else {
+                        handle_filled_request(&mut codec, request, &state).await
+                    }
+                })
+                .await
+            {
+                Some(response) => response,
+                None => {
+                    let mut response = plain_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Some(b"overloaded".to_vec()),
+                    );
+                    response
+                        .headers_mut()
+                        .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
+                    response
+                }
+            }
         };
         if let Ok(value) = correlation_id.parse() {
             response
@@ -682,7 +691,20 @@ fn sse_response(state: &ServerState) -> HttpResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::production::{AdmissionController, AppMetrics, DeploymentConfig, HttpControl};
+    use futures_lite::future::block_on;
     use proptest::prelude::*;
+    use sqring_memory::{MemoryStoreConfig, RecordInput};
+    use sqring_shard::{ShardConfig, ShardError, ShardId, ShardedMemory};
+    use std::{
+        io::{Read, Write},
+        net::{SocketAddr, TcpListener as StdTcpListener, TcpStream as StdTcpStream},
+        num::NonZeroUsize,
+        sync::Arc,
+        thread,
+        time::{Duration as StdDuration, Instant as StdInstant},
+    };
+    use time::OffsetDateTime;
 
     const NEAR_VALID_REQUEST: &[u8] =
         br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
@@ -691,6 +713,60 @@ mod tests {
         let mut bytes = NEAR_VALID_REQUEST.to_vec();
         bytes[index] = replacement;
         bytes
+    }
+
+    fn reserve_address() -> SocketAddr {
+        StdTcpListener::bind("127.0.0.1:0")
+            .expect("test address binds")
+            .local_addr()
+            .expect("test address is available")
+    }
+
+    fn readiness_status(address: SocketAddr) -> u16 {
+        let deadline = StdInstant::now() + StdDuration::from_secs(5);
+        loop {
+            match StdTcpStream::connect_timeout(&address, StdDuration::from_millis(100)) {
+                Ok(mut stream) => {
+                    stream
+                        .set_read_timeout(Some(StdDuration::from_secs(2)))
+                        .expect("read timeout is configured");
+                    write!(
+                        stream,
+                        "GET {READINESS_ENDPOINT} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+                    )
+                    .expect("readiness request writes");
+                    let mut response = String::new();
+                    stream
+                        .read_to_string(&mut response)
+                        .expect("readiness response reads");
+                    return response
+                        .split_whitespace()
+                        .nth(1)
+                        .expect("readiness response has status")
+                        .parse()
+                        .expect("readiness status is numeric");
+                }
+                Err(_) if StdInstant::now() < deadline => thread::yield_now(),
+                Err(error) => panic!("readiness endpoint did not accept: {error}"),
+            }
+        }
+    }
+
+    fn wait_for_admission_counts(
+        admission: &AdmissionController,
+        expected: (usize, usize),
+        run: usize,
+        phase: &str,
+    ) {
+        let deadline = StdInstant::now() + StdDuration::from_secs(2);
+        while admission.counts() != expected {
+            assert!(
+                StdInstant::now() < deadline,
+                "run {run}: {phase} counts stayed {:?}, expected {expected:?}",
+                admission.counts()
+            );
+            thread::yield_now();
+        }
     }
 
     proptest! {
@@ -739,5 +815,140 @@ mod tests {
 
         sleep(SSE_STREAM_LIFETIME + Duration::from_millis(100)).await;
         assert_eq!(state.active_sse_stream_count(), 0);
+    }
+
+    #[test]
+    fn shard_panic_releases_admission_and_readiness_tracks_100_restarts() {
+        const RUNS: usize = 100;
+        let address = reserve_address();
+        let config: DeploymentConfig = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "listen": address.to_string(),
+            "max_connections": 8,
+            "max_in_flight_requests": 1
+        }))
+        .expect("test deployment config is valid");
+        config.validate().expect("test deployment config validates");
+        let metrics = AppMetrics::new().expect("metrics register");
+        let admission = AdmissionController::new(&config, metrics.clone());
+        let shards = ShardedMemory::new(ShardConfig {
+            shard_count: NonZeroUsize::new(1).unwrap(),
+            queue_capacity: NonZeroUsize::new(8).unwrap(),
+            memory: MemoryStoreConfig {
+                max_records: 8,
+                max_cache_entries: 8,
+                max_vector_dimensions: 8,
+                max_retrieve_limit: 8,
+                hot_tier: None,
+            },
+        })
+        .expect("single test shard starts");
+        let health_shards = shards.clone();
+        let control = HttpControl::new(
+            metrics.clone(),
+            admission.clone(),
+            "chaos-agent".to_owned(),
+            Arc::new(move || {
+                health_shards
+                    .snapshot(ShardId(0))
+                    .is_ok_and(|snapshot| snapshot.ready)
+            }),
+        );
+        let (shutdown_tx, shutdown_rx) = flume::bounded(1);
+        let (server_done_tx, server_done_rx) = std::sync::mpsc::sync_channel(1);
+        let server = thread::spawn(move || {
+            let mut runtime = monoio::RuntimeBuilder::<monoio::FusionDriver>::new()
+                .build()
+                .expect("HTTP test runtime builds");
+            let result = runtime.block_on(serve_controlled(
+                &address.to_string(),
+                8,
+                control,
+                shutdown_rx,
+            ));
+            let _ = server_done_tx.send(result);
+        });
+        assert_eq!(readiness_status(address), 200);
+        wait_for_admission_counts(&admission, (0, 0), 0, "startup readiness");
+
+        let mut passed = 0_usize;
+        for run in 0..RUNS {
+            assert_eq!(admission.counts(), (0, 0), "run {run}: dirty baseline");
+            assert_eq!(metrics.in_flight.get(), 0, "run {run}: dirty gauge");
+            let before = shards.snapshot(ShardId(0)).expect("victim exists");
+            let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+            let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+            let (restart_entered_tx, restart_entered_rx) = std::sync::mpsc::sync_channel(1);
+            let (restart_release_tx, restart_release_rx) = std::sync::mpsc::sync_channel(1);
+            let (fault_done_tx, fault_done_rx) = std::sync::mpsc::sync_channel(1);
+            let fault_shards = shards.clone();
+            let fault_admission = admission.clone();
+            let fault = thread::spawn(move || {
+                let result = block_on(fault_admission.run_admitted(
+                    fault_shards.record_then_panic_with_restart_pause(
+                        RecordInput::new("chaos-agent", format!("run-{run}")),
+                        OffsetDateTime::UNIX_EPOCH,
+                        entered_tx,
+                        release_rx,
+                        restart_entered_tx,
+                        restart_release_rx,
+                    ),
+                ));
+                let _ = fault_done_tx.send(result);
+            });
+
+            let observed = entered_rx
+                .recv_timeout(StdDuration::from_secs(5))
+                .unwrap_or_else(|error| panic!("run {run}: fault did not enter: {error}"));
+            assert_eq!(observed.generation, before.generation, "run {run}");
+            assert_eq!(admission.counts(), (0, 1), "run {run}: permit absent");
+            assert_eq!(metrics.in_flight.get(), 1, "run {run}: gauge absent");
+
+            release_tx.send(()).expect("fault is released");
+            restart_entered_rx
+                .recv_timeout(StdDuration::from_secs(5))
+                .unwrap_or_else(|error| panic!("run {run}: restart did not pause: {error}"));
+            let result = fault_done_rx
+                .recv_timeout(StdDuration::from_secs(5))
+                .unwrap_or_else(|error| panic!("run {run}: caller did not finish: {error}"));
+            assert_eq!(
+                result,
+                Some(Err(ShardError::ShardPanicked {
+                    shard: ShardId(0),
+                    generation: before.generation,
+                })),
+                "run {run}"
+            );
+            assert_eq!(admission.counts(), (0, 0), "run {run}: permit leaked");
+            assert_eq!(metrics.in_flight.get(), 0, "run {run}: gauge leaked");
+            assert_eq!(readiness_status(address), 503, "run {run}: false-ready");
+            wait_for_admission_counts(&admission, (0, 0), run, "not-ready health");
+
+            restart_release_tx.send(()).expect("restart is released");
+            let after = shards
+                .wait_for_generation_blocking(
+                    ShardId(0),
+                    before.generation + 1,
+                    StdDuration::from_secs(5),
+                )
+                .unwrap_or_else(|error| panic!("run {run}: restart failed: {error}"));
+            assert_eq!(after.generation, before.generation + 1, "run {run}");
+            assert!(after.ready, "run {run}: replacement is not ready");
+            assert_eq!(readiness_status(address), 200, "run {run}: no recovery");
+            wait_for_admission_counts(&admission, (0, 0), run, "ready health");
+            fault
+                .join()
+                .unwrap_or_else(|_| panic!("run {run}: caller thread panicked"));
+            passed += 1;
+        }
+        eprintln!("GOAL8_SHARD_PANIC_ADMISSION {passed}/{RUNS} passed without retries");
+        assert_eq!(passed, RUNS);
+
+        shutdown_tx.send(()).expect("HTTP shutdown is delivered");
+        server_done_rx
+            .recv_timeout(StdDuration::from_secs(5))
+            .expect("HTTP server stops before watchdog")
+            .expect("HTTP server exits cleanly");
+        server.join().expect("HTTP server thread joins");
     }
 }

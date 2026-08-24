@@ -809,6 +809,45 @@ fn encode_frame_with_limit(
     Ok(bytes)
 }
 
+/// Produce actual format-v1 WAL and snapshot payloads for Goal 9's isolated
+/// network-send benchmark. This is deliberately a measurement seam: the
+/// returned bytes go through the same encoders as production persistence and
+/// do not change the persistence API or runtime path.
+#[doc(hidden)]
+pub fn goal9_benchmark_payloads() -> Result<(Vec<u8>, Vec<u8>), PersistError> {
+    let created_at = OffsetDateTime::UNIX_EPOCH;
+    let mut wal_input = RecordInput::new("goal9-agent", "w".repeat(1024));
+    wal_input.vector = Some(vec![0.25, 0.5, 0.75]);
+    let wal_operation = WalOperation::Record {
+        expected_id: 1,
+        input: wal_input,
+        created_at,
+    };
+    let wal_body = serde_json::to_vec(&wal_operation)?;
+    let wal = encode_frame(WAL_MAGIC, 0, 1, &wal_body)?;
+
+    let mut store = MemoryStore::new(MemoryStoreConfig {
+        max_records: 256,
+        max_cache_entries: 16,
+        max_vector_dimensions: 8,
+        max_retrieve_limit: 256,
+        hot_tier: None,
+    })?;
+    for index in 0..256_u64 {
+        let mut input = RecordInput::new("goal9-agent", format!("{index:04}:{}", "s".repeat(4096)));
+        input.vector = Some(vec![0.25, 0.5, 0.75]);
+        store.record_at(input, created_at + time::Duration::seconds(index as i64))?;
+    }
+    let snapshot = encode_snapshot(
+        0,
+        &SnapshotPayload {
+            sequence: 256,
+            image: store.export_image_at(created_at + time::Duration::seconds(257)),
+        },
+    )?;
+    Ok((wal, snapshot))
+}
+
 fn apply_operation(
     store: &mut MemoryStore,
     operation: &WalOperation,
@@ -1479,4 +1518,16 @@ mod tests {
         );
         assert_eq!(recovered.store().record_count(), 3);
     }
+}
+#[test]
+fn goal9_payload_fixture_uses_production_wal_and_snapshot_formats() {
+    let (wal, snapshot) = goal9_benchmark_payloads().unwrap();
+    let replay = decode_wal(&wal, 0, 1).unwrap();
+    assert_eq!(replay.frames.len(), 1);
+    assert_eq!(replay.frames[0].sequence, 1);
+    let decoded = decode_snapshot(&snapshot, 0).unwrap();
+    assert_eq!(decoded.sequence, 256);
+    assert_eq!(decoded.image.records.len(), 256);
+    assert!(wal.len() > 1_024);
+    assert!(snapshot.len() > 1_000_000);
 }

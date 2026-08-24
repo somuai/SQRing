@@ -27,3 +27,7 @@ time = { version = "0.3", features = ["serde"] }
 libc = "0.2"
 proptest = "1.7"
 tempfile = "3.23"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+io-uring = "0.6"
+libc = "0.2"

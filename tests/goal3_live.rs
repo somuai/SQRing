@@ -1,6 +1,8 @@
+use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
+    fs,
     io::{self, Write},
     net::TcpListener,
     process::{Child, Command, Stdio},
@@ -53,6 +55,105 @@ struct SweepResult {
 struct SweepFailure {
     phase: &'static str,
     detail: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct WireBodySample {
+    request_bytes: usize,
+    response_bytes: usize,
+    messages_on_connection: usize,
+}
+
+fn wire_samples() -> &'static Mutex<Vec<WireBodySample>> {
+    static SAMPLES: OnceLock<Mutex<Vec<WireBodySample>>> = OnceLock::new();
+    SAMPLES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn record_wire_sample(request_bytes: usize, response_bytes: usize) {
+    if std::env::var_os("SQRING_GOAL9_MCP_SIZE_ARTIFACT").is_some() {
+        wire_samples()
+            .lock()
+            .expect("wire-sample mutex is not poisoned")
+            .push(WireBodySample {
+                request_bytes,
+                response_bytes,
+                // Goal 3 deliberately uses one request per live HTTP
+                // connection. Keep this observed transport property in the
+                // artifact because it is decisive for multishot receive.
+                messages_on_connection: 1,
+            });
+    }
+}
+
+fn percentile_usize(sorted: &[usize], percentile: f64) -> usize {
+    let index = ((sorted.len() - 1) as f64 * percentile).ceil() as usize;
+    sorted[index]
+}
+
+fn write_goal9_message_size_artifact() {
+    let Some(path) = std::env::var_os("SQRING_GOAL9_MCP_SIZE_ARTIFACT") else {
+        return;
+    };
+    let samples = wire_samples()
+        .lock()
+        .expect("wire-sample mutex is not poisoned")
+        .clone();
+    assert!(
+        !samples.is_empty(),
+        "Goal 9 wire measurement captured no samples"
+    );
+    let mut requests = samples
+        .iter()
+        .map(|sample| sample.request_bytes)
+        .collect::<Vec<_>>();
+    let mut responses = samples
+        .iter()
+        .map(|sample| sample.response_bytes)
+        .collect::<Vec<_>>();
+    requests.sort_unstable();
+    responses.sort_unstable();
+    let summary = serde_json::json!({
+        "transport": "goal-3-live-streamable-http",
+        "connections": samples.len(),
+        "messages_per_connection": {
+            "min": 1,
+            "max": samples.iter().map(|sample| sample.messages_on_connection).max().unwrap(),
+        },
+        "request_body_bytes": {
+            "count": requests.len(),
+            "min": requests[0],
+            "p50": percentile_usize(&requests, 0.50),
+            "p95": percentile_usize(&requests, 0.95),
+            "p99": percentile_usize(&requests, 0.99),
+            "max": requests[requests.len() - 1],
+            "total": requests.iter().sum::<usize>(),
+        },
+        "response_body_bytes": {
+            "count": responses.len(),
+            "min": responses[0],
+            "p50": percentile_usize(&responses, 0.50),
+            "p95": percentile_usize(&responses, 0.95),
+            "p99": percentile_usize(&responses, 0.99),
+            "max": responses[responses.len() - 1],
+            "total": responses.iter().sum::<usize>(),
+        },
+        "samples": samples,
+    });
+    fs::write(
+        &path,
+        serde_json::to_vec_pretty(&summary).expect("Goal 9 summary serializes"),
+    )
+    .expect("Goal 9 message-size artifact writes");
+    println!(
+        "GOAL9_MCP_MESSAGE_SIZES connections={} request_p50={} request_p99={} request_max={} response_p50={} response_p99={} response_max={} messages_per_connection=1",
+        samples.len(),
+        percentile_usize(&requests, 0.50),
+        percentile_usize(&requests, 0.99),
+        requests[requests.len() - 1],
+        percentile_usize(&responses, 0.50),
+        percentile_usize(&responses, 0.99),
+        responses[responses.len() - 1],
+    );
 }
 
 #[test]
@@ -274,6 +375,10 @@ fn idle_sse_connection_is_closed_after_the_bounded_lifetime() {
 #[test]
 fn live_server_concurrency_sweep_uses_real_tcp_clients() {
     let _guard = integration_test_lock();
+    wire_samples()
+        .lock()
+        .expect("wire-sample mutex is not poisoned")
+        .clear();
     #[cfg(target_os = "linux")]
     if std::env::var_os("SQRING_ASSERT_IO_URING_SWEEP").is_some() {
         assert_eq!(
@@ -317,6 +422,7 @@ fn live_server_concurrency_sweep_uses_real_tcp_clients() {
     assert!(results
         .windows(2)
         .all(|pair| pair[1].connections > pair[0].connections));
+    write_goal9_message_size_artifact();
 }
 
 /// The sweep itself intentionally opens thousands of sockets. Serialize live
@@ -567,7 +673,9 @@ async fn http_request_on_stream(
 
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await?;
-    parse_response(&response)
+    let response = parse_response(&response)?;
+    record_wire_sample(body.len(), response.body.len());
+    Ok(response)
 }
 
 async fn http_request_with_declared_length(

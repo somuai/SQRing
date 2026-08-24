@@ -103,6 +103,27 @@ jobs:
         with:
           name: goal6-buffer-benchmark
           path: goal6-buffer-bench.json
+      - name: Goal 9 MCP message-size measurement
+        if: runner.os == 'Linux'
+        env:
+          SQRING_GOAL9_MCP_SIZE_ARTIFACT: goal9-mcp-message-sizes.json
+        run: >-
+          cargo test --locked --test goal3_live
+          live_server_concurrency_sweep_uses_real_tcp_clients
+          -- --nocapture --test-threads=1
+      - name: Goal 9 SQPOLL and zero-copy measurement
+        if: runner.os == 'Linux'
+        run: >-
+          cargo run --locked --release -p sqring-persist
+          --bin goal9-advanced-bench -- goal9-advanced-io-uring.json
+      - name: Upload Goal 9 pre-implementation measurements
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: goal9-preimplementation-measurements
+          path: |
+            goal9-mcp-message-sizes.json
+            goal9-advanced-io-uring.json
       - name: Goal 6 macOS kqueue evidence note
         if: runner.os == 'Linux'
         run: echo "macOS kqueue parity runs in the dedicated goal6-kqueue job"

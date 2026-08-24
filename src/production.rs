@@ -663,6 +663,16 @@ mod tests {
     fn config_rejects_unknown_and_invalid_values() {
         let unknown = br#"{"version":1,"unknown":true}"#;
         assert!(serde_json::from_slice::<DeploymentConfig>(unknown).is_err());
+        for unimplemented in [
+            br#"{"version":1,"sqpoll":true}"#.as_slice(),
+            br#"{"version":1,"multishot_recv":true}"#.as_slice(),
+            br#"{"version":1,"zero_copy_send":true}"#.as_slice(),
+        ] {
+            assert!(
+                serde_json::from_slice::<DeploymentConfig>(unimplemented).is_err(),
+                "a negatively measured Goal 9 feature must not become selectable"
+            );
+        }
         let invalid: DeploymentConfig =
             serde_json::from_slice(br#"{"version":1,"max_connections":0}"#).unwrap();
         assert_eq!(

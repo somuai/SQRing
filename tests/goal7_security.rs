@@ -36,6 +36,10 @@ fn real_disallowed_nop_is_rejected_before_kernel_submission() {
         assert_eq!(after.accepted, before.accepted);
         assert_eq!(after.rejected, before.rejected + 1);
         assert!(!monoio::utils::restricted_sqe_ops().contains(&opcode::Nop::CODE));
+        assert!(
+            !monoio::utils::restricted_sqe_ops().contains(&opcode::SendZc::CODE),
+            "Goal 9's negative measurement must not admit SEND_ZC"
+        );
 
         #[cfg(feature = "registered-buffers")]
         {

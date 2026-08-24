@@ -102,3 +102,31 @@ restricted-op tests for every implemented feature, explicit opt-in config
 tests, unchanged defaults, fallback parity, and the complete Goals 1-8 test
 suite. Measurements are taken before any production feature patch; their
 commit and CI run are recorded separately from a later implementation commit.
+
+## Measured decisions
+
+The pre-implementation measurement commit is
+`899f4279d7a4c8bf99aaed8734b9120eb138d575`, and Linux CI run
+[`32735668771`](https://github.com/somuai/SQRing/actions/runs/32735668771)
+produced both raw JSON artifacts without retrying the benchmark.
+
+- **SQPOLL: do not implement.** Mean latency regressed 1.890%, throughput
+  regressed 1.884%, the polling CPU was 100% utilized, and throughput after
+  charging its additional reserved CPU regressed 50.942%. Its p95 improvement
+  did not survive the other latency, throughput, and CPU criteria.
+- **Multishot receive: do not implement.** The real Goal 3 sweep measured
+  15,116 successful connections. Requests were 58 B at p50/p99 and at most
+  163 B; responses were 1,163 B at p50/p99 and at most 1,163 B. Every measured
+  connection carried exactly one MCP message, leaving no repeated receive
+  submission for a multishot SQE to amortize.
+- **Zero-copy send: do not implement.** `SEND_ZC` regressed mean latency by
+  181.283% for the actual 1,205 B WAL frame and 81.201% for the actual
+  1,090,265 B snapshot image. All 5,100 operations produced zero-copy
+  notification CQEs and zero copied-fallback notifications, so the negative
+  result is not explained by silent kernel copying.
+
+The full tables and protocol are in `docs/benchmark-protocol.md`. Because all
+three decisions are negative, production configuration, Monoio runtime
+construction, fallback behavior, and Goal 7's restricted operation set remain
+unchanged. The benchmark-only prototypes stay reproducible in CI and cannot be
+selected by a deployment configuration.

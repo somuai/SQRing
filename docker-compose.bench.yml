@@ -1,0 +1,23 @@
+services:
+  redis:
+    image: redis:8.8.2-alpine3.23
+    profiles: [redis]
+    ports:
+      - "6379:6379"
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 1G
+
+  dragonfly:
+    image: ghcr.io/dragonflydb/dragonfly:v1.40.0
+    profiles: [dragonfly]
+    command: ["--bind", "0.0.0.0"]
+    ports:
+      - "6379:6379"
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 1G

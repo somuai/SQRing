@@ -1,0 +1,10 @@
+{
+  "name": "sqring-goal11-mcp-inspector",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Pinned official MCP Inspector CLI for Goal 11 conformance",
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/inspector": "2.3.0"
+  }
+}

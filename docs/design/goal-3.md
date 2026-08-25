@@ -24,6 +24,13 @@ compatibility contract, while HTTP initialization must negotiate
 `2025-03-26`. Supporting the deprecated two-endpoint HTTP transport would add
 another externally visible protocol without serving the requested transport.
 
+Goal 11 later extended this same transport to negotiate `2025-06-18` and
+`2025-11-25` for the current official Inspector CLI while preserving
+`2025-03-26`. Sessions retain the negotiated revision, and subsequent requests
+on either newer revision must supply the matching `Mcp-Protocol-Version`
+header. The older HTTP revision remains covered by the original Goal 3
+conformance suite.
+
 ## Runtime bridge
 
 Both modes run on the process's one `monoio` executor.

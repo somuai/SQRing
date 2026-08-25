@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "listen": "127.0.0.1:38082",
+  "listen_backlog": 512,
+  "max_connections": 256,
+  "max_in_flight_requests": 128,
+  "rate_limit": {
+    "burst": 100,
+    "tokens_per_second": 50.0,
+    "max_agents": 64,
+    "idle_ttl_seconds": 300
+  },
+  "memory": {
+    "max_records_per_agent": 512,
+    "max_cache_entries": 4096,
+    "max_vector_dimensions": 4096,
+    "max_retrieve_limit": 100,
+    "hot_record_entries": 1024,
+    "hot_tool_entries": 1024,
+    "hot_ttl_seconds": 300
+  },
+  "shutdown": {
+    "grace_seconds": 30
+  },
+  "tracing_filter": "warn",
+  "shard_count": 2,
+  "shard_queue_capacity": 1024,
+  "local_agent_id": "goal11-soak"
+}

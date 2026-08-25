@@ -186,3 +186,212 @@ jobs:
       - name: Container logs
         if: always()
         run: docker logs "$container" 2>&1 || true
+
+  goal11-inspector:
+    name: Goal 11 official MCP Inspector conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: npm
+          cache-dependency-path: tests/fixtures/mcp-inspector/package-lock.json
+      - name: Install pinned official Inspector CLI
+        working-directory: tests/fixtures/mcp-inspector
+        run: npm ci --ignore-scripts
+      - name: Build SQRing server
+        run: cargo build --locked --release --bin iouring-mcp-redis
+      - name: Official Inspector CLI over stdio
+        run: >-
+          tests/fixtures/mcp-inspector/node_modules/.bin/mcp-inspector
+          --cli target/release/iouring-mcp-redis --method tools/list |
+          tee goal11-inspector-stdio.json
+      - name: Start Streamable HTTP server
+        run: |
+          target/release/iouring-mcp-redis --transport http --listen 127.0.0.1:38081 \
+            >goal11-inspector-http-server.log 2>&1 &
+          echo "server_pid=$!" >> "$GITHUB_ENV"
+          for attempt in $(seq 1 100); do
+            if (echo > /dev/tcp/127.0.0.1/38081) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 0.1
+          done
+          exit 1
+      - name: Official Inspector CLI over Streamable HTTP
+        run: >-
+          tests/fixtures/mcp-inspector/node_modules/.bin/mcp-inspector
+          --cli http://127.0.0.1:38081/mcp --transport http
+          --method tools/list | tee goal11-inspector-http.json
+      - name: Validate both Inspector results
+        run: |
+          grep -q 'redis_set' goal11-inspector-stdio.json
+          grep -q 'redis_set' goal11-inspector-http.json
+      - name: Stop HTTP server
+        if: always()
+        run: |
+          kill "$server_pid" 2>/dev/null || true
+          wait "$server_pid" 2>/dev/null || true
+      - name: Upload Inspector evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: goal11-inspector
+          path: |
+            goal11-inspector-stdio.json
+            goal11-inspector-http.json
+            goal11-inspector-http-server.log
+
+  goal11-benchmark:
+    name: Goal 11 fixed-environment benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify benchmark statistics and deliberate regression gate
+        run: cargo test --locked -p sqring-bench --all-targets
+      - name: Build release benchmark
+        run: cargo build --locked --release -p sqring-bench --bin goal11-benchmark
+      - name: Pull pinned Redis and Dragonfly images
+        run: |
+          docker pull redis:8.8.2-alpine3.23
+          docker pull ghcr.io/dragonflydb/dragonfly:v1.40.0
+      - name: Benchmark Redis
+        env:
+          SQRING_BENCH_IMAGE: redis:8.8.2-alpine3.23
+          SQRING_BENCH_CPU_LIMIT: "2"
+          SQRING_BENCH_MEMORY_LIMIT: 1g
+        run: |
+          docker run --detach --name goal11-redis --cpus 2 --memory 1g \
+            --publish 6379:6379 "$SQRING_BENCH_IMAGE"
+          for attempt in $(seq 1 100); do
+            if (echo > /dev/tcp/127.0.0.1/6379) 2>/dev/null; then
+              break
+            fi
+            sleep 0.1
+          done
+          export SQRING_BENCH_IMAGE_ID
+          SQRING_BENCH_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$SQRING_BENCH_IMAGE")
+          target/release/goal11-benchmark redis 127.0.0.1:6379 \
+            goal11-redis.json --include-native
+          docker rm --force goal11-redis
+      - name: Reproduce any suspicious Redis advantage
+        env:
+          SQRING_BENCH_IMAGE: redis:8.8.2-alpine3.23
+          SQRING_BENCH_CPU_LIMIT: "2"
+          SQRING_BENCH_MEMORY_LIMIT: 1g
+        run: |
+          if jq -e '(.rows[0].summary.operations_per_second / .rows[1].summary.operations_per_second) > 2 or (.rows[1].summary.operations_per_second / .rows[0].summary.operations_per_second) > 2' goal11-redis.json; then
+            docker run --detach --name goal11-redis-confirm --cpus 2 --memory 1g \
+              --publish 6379:6379 "$SQRING_BENCH_IMAGE"
+            for attempt in $(seq 1 100); do
+              if (echo > /dev/tcp/127.0.0.1/6379) 2>/dev/null; then
+                break
+              fi
+              sleep 0.1
+            done
+            export SQRING_BENCH_IMAGE_ID
+            SQRING_BENCH_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$SQRING_BENCH_IMAGE")
+            target/release/goal11-benchmark redis 127.0.0.1:6379 \
+              goal11-redis-confirmation.json --include-native
+            docker rm --force goal11-redis-confirm
+          fi
+      - name: Benchmark Dragonfly
+        env:
+          SQRING_BENCH_IMAGE: ghcr.io/dragonflydb/dragonfly:v1.40.0
+          SQRING_BENCH_CPU_LIMIT: "2"
+          SQRING_BENCH_MEMORY_LIMIT: 1g
+        run: |
+          docker run --detach --name goal11-dragonfly --cpus 2 --memory 1g \
+            --publish 6379:6379 "$SQRING_BENCH_IMAGE" --bind 0.0.0.0
+          for attempt in $(seq 1 100); do
+            if (echo > /dev/tcp/127.0.0.1/6379) 2>/dev/null; then
+              break
+            fi
+            sleep 0.1
+          done
+          export SQRING_BENCH_IMAGE_ID
+          SQRING_BENCH_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$SQRING_BENCH_IMAGE")
+          target/release/goal11-benchmark dragonfly 127.0.0.1:6379 \
+            goal11-dragonfly.json
+          docker rm --force goal11-dragonfly
+      - name: Reproduce any suspicious Dragonfly advantage
+        env:
+          SQRING_BENCH_IMAGE: ghcr.io/dragonflydb/dragonfly:v1.40.0
+          SQRING_BENCH_CPU_LIMIT: "2"
+          SQRING_BENCH_MEMORY_LIMIT: 1g
+        run: |
+          if jq -e '(.rows[0].summary.operations_per_second / .rows[1].summary.operations_per_second) > 2 or (.rows[1].summary.operations_per_second / .rows[0].summary.operations_per_second) > 2' goal11-dragonfly.json; then
+            docker run --detach --name goal11-dragonfly-confirm --cpus 2 --memory 1g \
+              --publish 6379:6379 "$SQRING_BENCH_IMAGE" --bind 0.0.0.0
+            for attempt in $(seq 1 100); do
+              if (echo > /dev/tcp/127.0.0.1/6379) 2>/dev/null; then
+                break
+              fi
+              sleep 0.1
+            done
+            export SQRING_BENCH_IMAGE_ID
+            SQRING_BENCH_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$SQRING_BENCH_IMAGE")
+            target/release/goal11-benchmark dragonfly 127.0.0.1:6379 \
+              goal11-dragonfly-confirmation.json
+            docker rm --force goal11-dragonfly-confirm
+          fi
+      - name: Backend logs
+        if: failure()
+        run: |
+          docker logs goal11-redis 2>&1 || true
+          docker logs goal11-redis-confirm 2>&1 || true
+          docker logs goal11-dragonfly 2>&1 || true
+          docker logs goal11-dragonfly-confirm 2>&1 || true
+      - name: Upload benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: goal11-benchmark
+          path: goal11-*.json
+
+  goal11-soak:
+    name: Goal 11 15-minute production soak
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build production server and soak harness
+        run: |
+          cargo build --locked --release --bin iouring-mcp-redis
+          cargo build --locked --release -p sqring-bench --bin goal11-soak
+      - name: Start production server
+        run: |
+          target/release/iouring-mcp-redis \
+            --config tests/fixtures/goal11-production.json \
+            >goal11-soak-server.log 2>&1 &
+          echo "server_pid=$!" >> "$GITHUB_ENV"
+          for attempt in $(seq 1 100); do
+            if curl --fail --silent http://127.0.0.1:38082/readyz; then
+              exit 0
+            fi
+            sleep 0.1
+          done
+          exit 1
+      - name: Run fixed 1-minute warmup plus 15-minute soak
+        run: >-
+          target/release/goal11-soak 127.0.0.1:38082 "$server_pid"
+          goal11-soak.json
+      - name: Gracefully stop server
+        if: always()
+        run: |
+          kill -TERM "$server_pid" 2>/dev/null || true
+          wait "$server_pid" 2>/dev/null || true
+      - name: Upload soak evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: goal11-soak
+          path: |
+            goal11-soak.json
+            goal11-soak-server.log

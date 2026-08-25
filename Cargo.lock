@@ -2082,6 +2082,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqring-bench"
+version = "0.1.0"
+dependencies = [
+ "iouring-mcp-redis",
+ "libc",
+ "monoio",
+ "proptest",
+ "redis",
+ "serde",
+ "serde_json",
+ "sqring-memory",
+ "sqring-persist",
+ "tempfile",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "sqring-gateway"
 version = "0.1.0"
 dependencies = [

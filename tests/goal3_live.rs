@@ -3,8 +3,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Write},
-    net::TcpListener,
+    io::{self, BufRead, Write},
     process::{Child, Command, Stdio},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
@@ -17,12 +16,15 @@ use tokio::{
 };
 
 const INITIALIZE_HTTP: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"goal-3-live-test","version":"1.0"}}}"#;
+const INITIALIZE_HTTP_2025_06_18: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"goal-11-inspector-test","version":"1.0"}}}"#;
+const INITIALIZE_HTTP_2025_11_25: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"goal-11-inspector-test","version":"1.0"}}}"#;
 const TOOLS_LIST: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
 const INITIALIZE_BATCH: &str = r#"[{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"goal-3-live-test","version":"1.0"}}},{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}]"#;
 
 struct RunningServer {
     child: Child,
     addr: String,
+    _stderr: std::io::BufReader<std::process::ChildStderr>,
 }
 
 impl Drop for RunningServer {
@@ -252,6 +254,72 @@ fn http_transport_closes_after_one_response_even_when_keep_alive_is_requested() 
         response
     });
     assert_eq!(parse_response(&response).unwrap().status, 200);
+}
+
+#[test]
+fn http_negotiates_2025_06_18_and_requires_its_version_header_after_initialize() {
+    let _guard = integration_test_lock();
+    let server = start_http_server();
+    let initialize = block_on(http_post(&server.addr, INITIALIZE_HTTP_2025_06_18, None)).unwrap();
+    assert_eq!(initialize.status, 200);
+    let initialized: Value = serde_json::from_slice(&initialize.body).unwrap();
+    assert_eq!(
+        initialized
+            .pointer("/result/protocolVersion")
+            .and_then(Value::as_str),
+        Some("2025-06-18")
+    );
+    let session_id = session_id(&initialize);
+
+    let missing_version = block_on(http_post(&server.addr, TOOLS_LIST, Some(&session_id))).unwrap();
+    assert_eq!(missing_version.status, 400);
+
+    let versioned = block_on(http_request(
+        &server.addr,
+        "POST",
+        &[
+            ("Accept", "application/json, text/event-stream"),
+            ("Content-Type", "application/json"),
+            ("Mcp-Session-Id", &session_id),
+            ("Mcp-Protocol-Version", "2025-06-18"),
+        ],
+        TOOLS_LIST.as_bytes(),
+    ))
+    .unwrap();
+    assert_eq!(versioned.status, 200);
+    assert!(serde_json::from_slice::<Value>(&versioned.body)
+        .unwrap()
+        .pointer("/result/tools")
+        .is_some_and(Value::is_array));
+}
+
+#[test]
+fn http_negotiates_2025_11_25_for_current_inspector_cli() {
+    let _guard = integration_test_lock();
+    let server = start_http_server();
+    let initialize = block_on(http_post(&server.addr, INITIALIZE_HTTP_2025_11_25, None)).unwrap();
+    assert_eq!(initialize.status, 200);
+    let initialized: Value = serde_json::from_slice(&initialize.body).unwrap();
+    assert_eq!(
+        initialized
+            .pointer("/result/protocolVersion")
+            .and_then(Value::as_str),
+        Some("2025-11-25")
+    );
+    let session_id = session_id(&initialize);
+    let versioned = block_on(http_request(
+        &server.addr,
+        "POST",
+        &[
+            ("Accept", "application/json, text/event-stream"),
+            ("Content-Type", "application/json"),
+            ("Mcp-Session-Id", &session_id),
+            ("Mcp-Protocol-Version", "2025-11-25"),
+        ],
+        TOOLS_LIST.as_bytes(),
+    ))
+    .unwrap();
+    assert_eq!(versioned.status, 200);
 }
 
 #[test]
@@ -490,19 +558,40 @@ fn run_stdio_lines(request: &[u8]) -> Vec<Value> {
 }
 
 fn start_http_server() -> RunningServer {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("reserve a local port");
-    let addr = listener.local_addr().unwrap().to_string();
-    drop(listener);
-
-    let child = Command::new(binary_path())
-        .args(["--transport", "http", "--listen", &addr])
+    let mut child = Command::new(binary_path())
+        .args(["--transport", "http", "--listen", "127.0.0.1:0"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("start Streamable HTTP server");
+    let mut first_stderr_line = String::new();
+    let mut stderr = std::io::BufReader::new(
+        child
+            .stderr
+            .take()
+            .expect("capture server startup diagnostics"),
+    );
+    stderr
+        .read_line(&mut first_stderr_line)
+        .expect("read server startup diagnostics");
+    let addr = first_stderr_line
+        .trim()
+        .strip_prefix("SQRing Streamable HTTP listening on http://")
+        .and_then(|value| value.strip_suffix("/mcp"))
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let status = child.try_wait().ok().flatten();
+            panic!(
+                "server did not report its kernel-assigned address: line={first_stderr_line:?} status={status:?}"
+            )
+        });
     wait_for_server(&addr);
-    RunningServer { child, addr }
+    RunningServer {
+        child,
+        addr,
+        _stderr: stderr,
+    }
 }
 
 fn binary_path() -> String {

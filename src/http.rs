@@ -17,7 +17,7 @@ use rmcp::model::ProtocolVersion;
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io,
     net::SocketAddr,
     rc::Rc,
@@ -37,7 +37,7 @@ type HttpResponse = Response<Payload<Vec<u8>>>;
 
 #[derive(Clone)]
 struct ServerState {
-    sessions: Rc<RefCell<HashSet<String>>>,
+    sessions: Rc<RefCell<HashMap<String, String>>>,
     allowed_origins: Rc<HashSet<String>>,
     active_sse_streams: Rc<Cell<usize>>,
 }
@@ -46,7 +46,7 @@ impl ServerState {
     fn new(local_addr: SocketAddr) -> Self {
         let port = local_addr.port();
         Self {
-            sessions: Rc::new(RefCell::new(HashSet::new())),
+            sessions: Rc::new(RefCell::new(HashMap::new())),
             allowed_origins: Rc::new(HashSet::from([
                 format!("http://127.0.0.1:{port}"),
                 format!("http://localhost:{port}"),
@@ -55,18 +55,20 @@ impl ServerState {
         }
     }
 
-    fn create_session(&self) -> String {
+    fn create_session(&self, protocol_version: &str) -> String {
         let session_id = Uuid::new_v4().to_string();
-        self.sessions.borrow_mut().insert(session_id.clone());
+        self.sessions
+            .borrow_mut()
+            .insert(session_id.clone(), protocol_version.to_owned());
         session_id
     }
 
-    fn contains_session(&self, session_id: &str) -> bool {
-        self.sessions.borrow().contains(session_id)
+    fn session_protocol(&self, session_id: &str) -> Option<String> {
+        self.sessions.borrow().get(session_id).cloned()
     }
 
     fn delete_session(&self, session_id: &str) -> bool {
-        self.sessions.borrow_mut().remove(session_id)
+        self.sessions.borrow_mut().remove(session_id).is_some()
     }
 
     fn start_sse_stream(&self) -> SseStreamLease {
@@ -395,20 +397,22 @@ async fn handle_post(parts: Parts, payload: Payload, state: &ServerState) -> Htt
         if parts.headers.contains_key("mcp-session-id") {
             return plain_response(StatusCode::BAD_REQUEST, None);
         }
-        if !initializations_use_http_protocol_version(&message) {
+        let Some(protocol_version) =
+            initialization_http_protocol_version(&message).map(str::to_owned)
+        else {
             return json_rpc_error_response(
                 StatusCode::BAD_REQUEST,
-                "Streamable HTTP requires protocolVersion 2025-03-26",
+                "Streamable HTTP requires a supported protocolVersion",
             );
-        }
+        };
 
-        let mut response = match dispatch_json_rpc(message).await {
+        let mut response = match dispatch_json_rpc(message, &protocol_version).await {
             (DispatchResult::Json, response) => json_response(response),
             (DispatchResult::Accepted, _) => {
                 return json_rpc_error_response(StatusCode::BAD_REQUEST, "Initialize needs an id")
             }
         };
-        let session_id = state.create_session();
+        let session_id = state.create_session(&protocol_version);
         response.headers_mut().insert(
             "mcp-session-id",
             session_id
@@ -418,12 +422,12 @@ async fn handle_post(parts: Parts, payload: Payload, state: &ServerState) -> Htt
         return response;
     }
 
-    match required_session(&parts, state) {
-        Ok(_) => {}
+    let protocol_version = match required_session(&parts, state) {
+        Ok(protocol_version) => protocol_version,
         Err(status) => return plain_response(status, None),
-    }
+    };
 
-    match dispatch_json_rpc(message).await {
+    match dispatch_json_rpc(message, &protocol_version).await {
         (DispatchResult::Accepted, _) => plain_response(StatusCode::ACCEPTED, None),
         (DispatchResult::Json, response) => json_response(response),
     }
@@ -440,7 +444,10 @@ fn handle_get(parts: Parts, state: &ServerState) -> HttpResponse {
 }
 
 fn handle_delete(parts: Parts, state: &ServerState) -> HttpResponse {
-    let session_id = match required_session(&parts, state) {
+    if let Err(status) = required_session(&parts, state) {
+        return plain_response(status, None);
+    }
+    let session_id = match required_session_id(&parts, state) {
         Ok(session_id) => session_id,
         Err(status) => return plain_response(status, None),
     };
@@ -489,7 +496,28 @@ fn is_json_content_type(parts: &Parts) -> bool {
         })
 }
 
-fn required_session<'a>(parts: &'a Parts, state: &ServerState) -> Result<&'a str, StatusCode> {
+fn required_session(parts: &Parts, state: &ServerState) -> Result<String, StatusCode> {
+    let session_id = required_session_id(parts, state)?;
+    let protocol_version = state
+        .session_protocol(session_id)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if [
+        ProtocolVersion::V_2025_06_18.as_str(),
+        ProtocolVersion::V_2025_11_25.as_str(),
+    ]
+    .contains(&protocol_version.as_str())
+        && parts
+            .headers
+            .get("mcp-protocol-version")
+            .and_then(|value| value.to_str().ok())
+            != Some(protocol_version.as_str())
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(protocol_version)
+}
+
+fn required_session_id<'a>(parts: &'a Parts, state: &ServerState) -> Result<&'a str, StatusCode> {
     let Some(session_id) = parts
         .headers
         .get("mcp-session-id")
@@ -497,7 +525,7 @@ fn required_session<'a>(parts: &'a Parts, state: &ServerState) -> Result<&'a str
     else {
         return Err(StatusCode::BAD_REQUEST);
     };
-    if state.contains_session(session_id) {
+    if state.session_protocol(session_id).is_some() {
         Ok(session_id)
     } else {
         Err(StatusCode::NOT_FOUND)
@@ -547,21 +575,33 @@ fn contains_initialize(message: &Value) -> bool {
     }
 }
 
-fn initializations_use_http_protocol_version(message: &Value) -> bool {
+fn initialization_http_protocol_version(message: &Value) -> Option<&str> {
     match message {
-        Value::Array(messages) => messages
-            .iter()
-            .filter(|message| is_initialize(message))
-            .all(uses_http_protocol_version),
-        _ => uses_http_protocol_version(message),
+        Value::Array(messages) => {
+            let mut versions = messages
+                .iter()
+                .filter(|message| is_initialize(message))
+                .map(initialization_version);
+            let first = versions.next()??;
+            versions
+                .all(|version| version == Some(first))
+                .then_some(first)
+        }
+        _ => initialization_version(message),
     }
 }
 
-fn uses_http_protocol_version(message: &Value) -> bool {
-    message
+fn initialization_version(message: &Value) -> Option<&str> {
+    let version = message
         .pointer("/params/protocolVersion")
-        .and_then(Value::as_str)
-        == Some(ProtocolVersion::V_2025_03_26.as_str())
+        .and_then(Value::as_str)?;
+    [
+        ProtocolVersion::V_2025_03_26.as_str(),
+        ProtocolVersion::V_2025_06_18.as_str(),
+        ProtocolVersion::V_2025_11_25.as_str(),
+    ]
+    .contains(&version)
+    .then_some(version)
 }
 
 /// Parses and validates the JSON-RPC envelope before it reaches the shared
@@ -580,12 +620,12 @@ pub(crate) fn parse_json_rpc(body: &[u8]) -> Result<Value, &'static str> {
     }
 }
 
-async fn dispatch_json_rpc(message: Value) -> (DispatchResult, Value) {
+async fn dispatch_json_rpc(message: Value, protocol_version: &str) -> (DispatchResult, Value) {
     match message {
         Value::Array(messages) => {
             let mut responses = Vec::new();
             for message in messages {
-                if let Some(response) = dispatch_single_json_rpc(message).await {
+                if let Some(response) = dispatch_single_json_rpc(message, protocol_version).await {
                     responses.push(response);
                 }
             }
@@ -595,22 +635,20 @@ async fn dispatch_json_rpc(message: Value) -> (DispatchResult, Value) {
                 (DispatchResult::Json, Value::Array(responses))
             }
         }
-        message => match dispatch_single_json_rpc(message).await {
+        message => match dispatch_single_json_rpc(message, protocol_version).await {
             Some(response) => (DispatchResult::Json, response),
             None => (DispatchResult::Accepted, Value::Null),
         },
     }
 }
 
-async fn dispatch_single_json_rpc(message: Value) -> Option<Value> {
+async fn dispatch_single_json_rpc(message: Value, protocol_version: &str) -> Option<Value> {
     if is_json_rpc_response(&message) {
         return None;
     }
     let is_notification = message.get("id").is_none();
     let serialized = serde_json::to_string(&message).expect("JSON values serialize");
-    let response =
-        mcp::handle_request_with_protocol(&serialized, ProtocolVersion::V_2025_03_26.as_str())
-            .await;
+    let response = mcp::handle_request_with_protocol(&serialized, protocol_version).await;
     if is_notification {
         return None;
     }

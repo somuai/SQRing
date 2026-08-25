@@ -124,12 +124,12 @@ jobs:
           path: |
             goal9-mcp-message-sizes.json
             goal9-advanced-io-uring.json
-      - name: Goal 10 brute-force KNN ceiling measurement
+      - name: Goal 10 exact/ANN KNN ceiling measurement
         if: runner.os == 'Linux'
         run: >-
           cargo run --locked --release -p sqring-memory
           --bin goal10-knn-ceiling -- goal10-knn-ceiling.json
-      - name: Upload Goal 10 pre-ANN measurement
+      - name: Upload Goal 10 KNN ceiling measurement
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:

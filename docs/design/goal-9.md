@@ -118,7 +118,15 @@ produced both raw JSON artifacts without retrying the benchmark.
   15,116 successful connections. Requests were 58 B at p50/p99 and at most
   163 B; responses were 1,163 B at p50/p99 and at most 1,163 B. Every measured
   connection carried exactly one MCP message, leaving no repeated receive
-  submission for a multishot SQE to amortize.
+  submission for a multishot SQE to amortize. This is a property of SQRing's
+  shipped transport, not merely the Goal 3 client harness: both standalone and
+  production connection handlers call `ServerCodec::next()` exactly once,
+  flush one response, return, and drop the socket. A client-supplied
+  `Connection: keep-alive` therefore does not enable request reuse or HTTP
+  pipelining. The live regression test
+  `http_transport_closes_after_one_response_even_when_keep_alive_is_requested`
+  confirms EOF after that first response. The negative multishot decision
+  would no longer apply if this one-request-per-connection contract changed.
 - **Zero-copy send: do not implement.** `SEND_ZC` regressed mean latency by
   181.283% for the actual 1,205 B WAL frame and 81.201% for the actual
   1,090,265 B snapshot image. All 5,100 operations produced zero-copy

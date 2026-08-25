@@ -4,6 +4,43 @@ Measured results only are recorded here. Broader Redis/Dragonfly, native-memory,
 p99.9, and soak comparisons belong to Goal 11; this Goal 6 section isolates the
 registered-buffer change required before those full-system measurements.
 
+## Goal 10: exact KNN ceiling and ANN decision
+
+The workload is one single-owner store, one agent, 1,536-dimensional finite
+vectors, `k=10`, five warmup queries, 100 measured queries, and 20 deterministic
+queries checked against exact ground truth for recall. A row passes only at
+p99 no greater than 10 ms, throughput at least 100 queries/s, and recall@10 at
+least 0.95. Latencies use nearest-rank percentiles. These are infrastructure
+criteria for this declared workload, not a retrieval-quality comparison with
+Mem0, Zep, or another memory-intelligence system.
+
+The pre-ANN exact artifact came from unretried Linux run
+[`32738350707`](https://github.com/somuai/SQRing/actions/runs/32738350707),
+commit `5573e0e83c93155165bd3573ac9465959ebe816b`. The final artifact came
+from successful run
+[`32741907802`](https://github.com/somuai/SQRing/actions/runs/32741907802),
+exact commit `1af852cfb7175f282d91ecd23310319cadac07df`. Both used Linux x86-64,
+kernel `6.17.0-1022-azure`, and two logical CPUs.
+
+| Implementation | Records | Build | p50 | p95 | p99 | Throughput | Recall@10 | ANN memory | Decision |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| Exact brute force, pre-ANN | 1,000 | 7 ms | 1.936 ms | 2.011 ms | 2.160 ms | 507.1 q/s | 1.000 (oracle) | n/a | pass |
+| Exact brute force, pre-ANN | 5,000 | 36 ms | 10.379 ms | 11.188 ms | 11.528 ms | 94.0 q/s | 1.000 (oracle) | n/a | fail |
+| Exact brute force, final | 1,000 | 15 ms | 1.898 ms | 1.966 ms | 1.988 ms | 520.0 q/s | 1.000 | n/a | pass |
+| USearch HNSW + exact rerank | 5,000 | 11,399 ms | 4.326 ms | 4.547 ms | 4.639 ms | 230.2 q/s | 0.990 | 67,149,184 B | pass |
+| USearch HNSW + exact rerank | 10,000 | 34,748 ms | 6.479 ms | 6.684 ms | 6.855 ms | 154.0 q/s | 0.855 | 134,298,048 B | fail: recall |
+
+The exact implementation's measured ceiling was at least 1,000 and less than
+5,000 records. That result justified the ANN evaluation. The first local ANN
+trial—connectivity 16, add/search expansion 128, and 64 reranked candidates—was
+rejected and retained in the evidence history because 5,000-record recall@10
+was only 0.62. The accepted configuration uses connectivity 16, add expansion
+256, search expansion 512, and exact reranking of up to 512 candidates. Its
+measured ceiling is at least 5,000 and less than 10,000 records: the 10,000 row
+fails the predeclared recall gate even though its latency and throughput pass.
+Brute force remains the only path through 1,000 records and the safe fallback
+if the derived ANN accelerator fails.
+
 ## Goal 6: registered buffers
 
 The reproducible harness is `goal6-buffer-bench` in `sqring-persist`. CI runs it

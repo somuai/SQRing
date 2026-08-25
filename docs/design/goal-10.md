@@ -93,8 +93,14 @@ ANN candidates with Goal 1's cosine function. The local decision run reached
 recall@10 0.99, p99 8.053 ms, and 135.4 queries/s at 5,000 records. At 10,000
 records it fell to recall 0.845, p99 12.492 ms, and 90.6 queries/s; that row is
 an explicit failure, not an extrapolated success. The authoritative Linux
-post-implementation table is recorded in `docs/benchmark-protocol.md` from the
-exact implementation commit's CI artifact.
+post-implementation run is
+[`32741907802`](https://github.com/somuai/SQRing/actions/runs/32741907802)
+at exact commit `1af852cfb7175f282d91ecd23310319cadac07df`; all three jobs
+completed successfully. Its artifact measured 5,000 records at recall@10 0.99,
+p99 4.639 ms, and 230.2 queries/s, then rejected 10,000 at recall@10 0.855
+despite p99 6.855 ms and 154.0 queries/s. The accepted implementation ceiling
+is therefore at least 5,000 and less than 10,000 records for the declared
+workload. The complete comparison is recorded in `docs/benchmark-protocol.md`.
 
 Brute force remains active for up to 1,000 indexed records. Above that point,
 each agent owns a derived USearch index. Authoritative vectors remain in the
@@ -105,3 +111,13 @@ restore rebuilds ANN from authoritative vectors. Per-agent eviction and
 explicit deletion remove the corresponding ANN key, with unit and property
 tests covering fallback activation, eviction, deletion, restore, ordering, and
 recall against exact ground truth. `MemoryStore::retrieve` is unchanged.
+
+The same exact-commit CI run caught an existing completion-counter ordering
+defect in the Goal 5 cache evidence. A shard previously sent its command reply
+inside `dispatch`, waking the caller, and incremented `processed` only after
+`dispatch` returned. A caller could therefore receive a successful cache reply
+and immediately observe a zero delta. The fix increments with Release before
+sending the reply; snapshots load the counter with Acquire. The direct
+100-command regression requires every delivered reply to have published the
+exact next count. This is a correctness fix to prior observability evidence,
+not an ANN performance change.

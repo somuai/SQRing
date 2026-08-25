@@ -233,6 +233,28 @@ fn http_session_lifecycle_survives_abrupt_sse_disconnect_and_honors_delete() {
 }
 
 #[test]
+fn http_transport_closes_after_one_response_even_when_keep_alive_is_requested() {
+    let _guard = integration_test_lock();
+    let server = start_http_server();
+    let response = block_on(async {
+        let mut stream = TcpStream::connect(&server.addr).await.unwrap();
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{INITIALIZE_HTTP}",
+            server.addr,
+            INITIALIZE_HTTP.len(),
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+            .await
+            .expect("server retained a keep-alive socket instead of closing after one response")
+            .unwrap();
+        response
+    });
+    assert_eq!(parse_response(&response).unwrap().status, 200);
+}
+
+#[test]
 fn stdio_emits_parse_and_invalid_request_errors_then_continues() {
     let _guard = integration_test_lock();
     let responses = run_stdio_lines(

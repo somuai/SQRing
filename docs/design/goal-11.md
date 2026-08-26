@@ -44,8 +44,8 @@ are retained.
   values, against Redis and Dragonfly. SQRing uses a forced `IoUringDriver`;
   the baseline uses Tokio's epoll driver and the `redis` crate. Database state
   is flushed before each row.
-- **Native memory:** record append without a vector, recent retrieval, exact
-  semantic retrieval on the Goal 10-selected index path, cache put, cache hit,
+- **Native memory:** record append without a vector, recent retrieval,
+  semantic retrieval on the Goal 10-selected ANN path, cache put, cache hit,
   and cache delete. Agent IDs are interleaved to avoid presenting a single-
   tenant hot set as multi-tenant evidence.
 - **Persistence:** durable WAL record mutation (including its `fdatasync`) and
@@ -96,6 +96,12 @@ the gateway's upstream and shard boundaries. The test now installs its capture
 subscriber globally for the lifetime of that test process, matching the
 production subscriber's scope. The failure was not accepted as an unrelated
 flake.
+
+The pre-evidence harness audit rejected snapshot throughput that divided by a
+loop interval containing both the setup WAL append and snapshot publication,
+while its latency samples timed only publication. The accepted row accumulates
+exactly the same publication intervals used by its latency distribution, so
+latency and throughput describe one operation.
 
 ## Alternatives considered
 

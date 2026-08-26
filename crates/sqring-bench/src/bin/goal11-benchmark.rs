@@ -520,7 +520,7 @@ async fn persistence_rows() -> Result<Vec<Row>, Box<dyn std::error::Error>> {
         persistent.publish_snapshot(plan).await?;
     }
     let mut snapshot_samples = Vec::with_capacity(EXPENSIVE_SAMPLES);
-    let snapshot_started = Instant::now();
+    let mut snapshot_elapsed = 0_u64;
     for index in 0..EXPENSIVE_SAMPLES {
         persistent
             .record_at(
@@ -531,9 +531,10 @@ async fn persistence_rows() -> Result<Vec<Row>, Box<dyn std::error::Error>> {
         let plan = persistent.begin_snapshot(OffsetDateTime::now_utc());
         let started = Instant::now();
         persistent.publish_snapshot(plan).await?;
-        snapshot_samples.push(nanos(started.elapsed()));
+        let elapsed = nanos(started.elapsed());
+        snapshot_elapsed += elapsed;
+        snapshot_samples.push(elapsed);
     }
-    let snapshot_elapsed = nanos(snapshot_started.elapsed());
 
     Ok(vec![
         Row {

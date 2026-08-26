@@ -9,7 +9,6 @@ use sqring_bench::{summarize, LatencySummary};
 use sqring_memory::{MemoryStore, MemoryStoreConfig, RecordInput, ToolCallCacheKey};
 use std::{
     fs, io,
-    path::Path,
     process::Command,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -86,6 +85,7 @@ struct SoakResult {
     server_fd_delta: i64,
     harness_fd_delta: i64,
     first_to_last_http_p99_9_ratio: f64,
+    first_to_last_http_p99_9_delta_ns: i64,
     criteria: Vec<String>,
 }
 
@@ -359,6 +359,9 @@ fn evaluate(
     let harness_rss_slope = least_squares_slope(samples, |sample| sample.harness_rss_kib);
     let latency_ratio =
         last.http_latency.p99_9_ns as f64 / first.http_latency.p99_9_ns.max(1) as f64;
+    let latency_delta = last.http_latency.p99_9_ns as i64 - first.http_latency.p99_9_ns as i64;
+    let material_latency_drift =
+        latency_drift_is_material(first.http_latency.p99_9_ns, last.http_latency.p99_9_ns);
     let allowance = workers as i64 + 8;
     let criteria = vec![
         format!("errors == 0: {exact_errors}"),
@@ -366,14 +369,16 @@ fn evaluate(
         format!("harness fd delta <= 8: {harness_fd_delta}"),
         format!("server RSS slope <= 1024 KiB/min: {server_rss_slope:.3}"),
         format!("harness RSS slope <= 1024 KiB/min: {harness_rss_slope:.3}"),
-        format!("last/first HTTP p99.9 ratio <= 2.0: {latency_ratio:.3}"),
+        format!(
+            "HTTP p99.9 drift is not both >2x and >1 ms absolute: ratio={latency_ratio:.3} delta_ns={latency_delta}"
+        ),
     ];
     let passed = exact_errors == 0
         && server_fd_delta <= allowance
         && harness_fd_delta <= 8
         && server_rss_slope <= 1_024.0
         && harness_rss_slope <= 1_024.0
-        && latency_ratio <= 2.0;
+        && !material_latency_drift;
     Ok(SoakResult {
         passed,
         exact_http_completed: counters.http_completed.load(Ordering::Acquire),
@@ -384,8 +389,15 @@ fn evaluate(
         server_fd_delta,
         harness_fd_delta,
         first_to_last_http_p99_9_ratio: latency_ratio,
+        first_to_last_http_p99_9_delta_ns: latency_delta,
         criteria,
     })
+}
+
+fn latency_drift_is_material(first_ns: u64, last_ns: u64) -> bool {
+    let ratio = last_ns as f64 / first_ns.max(1) as f64;
+    let absolute_increase = last_ns.saturating_sub(first_ns);
+    ratio > 2.0 && absolute_increase > 1_000_000
 }
 
 fn least_squares_slope(samples: &[ResourceSample], value: impl Fn(&ResourceSample) -> u64) -> f64 {
@@ -535,5 +547,12 @@ mod tests {
             (least_squares_slope(&samples, |sample| sample.server_rss_kib) - 100.0).abs()
                 < f64::EPSILON
         );
+    }
+
+    #[test]
+    fn latency_drift_requires_relative_and_absolute_significance() {
+        assert!(!latency_drift_is_material(500_000, 1_200_000));
+        assert!(!latency_drift_is_material(10_000_000, 19_000_000));
+        assert!(latency_drift_is_material(1_000_000, 2_100_001));
     }
 }

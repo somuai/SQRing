@@ -127,6 +127,7 @@ async fn run(
     if monoio::utils::uring_capability() != monoio::utils::UringCapability::Available {
         return Err("Goal 11 benchmark requires a real forced IoUringDriver".into());
     }
+    wait_for_backend(address).await?;
     flush_backend(address).await?;
     let mut rows = resp_rows(address).await?;
     if include_native {
@@ -162,6 +163,22 @@ async fn run(
         },
         rows,
     })
+}
+
+async fn wait_for_backend(address: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut last_error = "backend did not accept a RESP command".to_owned();
+    for _ in 0..100 {
+        match RespClient::connect(address).await {
+            Ok(mut client) => match client.send_command(&["PING"]).await {
+                Ok(response) if response == "PONG" => return Ok(()),
+                Ok(response) => last_error = format!("PING returned {response:?}"),
+                Err(error) => last_error = error.to_string(),
+            },
+            Err(error) => last_error = error.to_string(),
+        }
+        monoio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("backend was not RESP-ready after 10 seconds: {last_error}").into())
 }
 
 async fn flush_backend(address: &str) -> Result<(), Box<dyn std::error::Error>> {

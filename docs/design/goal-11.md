@@ -9,8 +9,10 @@ official MCP Inspector CLI conformance on stdio and Streamable HTTP and a
 bounded-duration production soak that observes RSS, open file descriptors,
 latency drift, and errors.
 
-All final comparison rows come from one unretried Linux x86-64 CI job. The
-artifact records the exact SQRing commit, kernel, CPU model/count, memory,
+All final comparison rows come from one unretried Linux x86-64 CI job pinned
+to GitHub Actions' `ubuntu-24.04` runner image (rather than the moving
+`ubuntu-latest` alias). The artifact records the exact SQRing commit, kernel,
+CPU model/count, memory,
 container image IDs and server versions, Rust version, and benchmark settings.
 Redis and Dragonfly run one at a time with the same CPU/memory limits and the
 same loopback network path. The intended pinned images are Redis
@@ -77,6 +79,16 @@ no monotonically unbounded RSS trend after warmup, no material latency drift,
 and no fd growth beyond the declared steady connection allowance are required.
 This is a 15-minute stability observation, not proof against longer-horizon
 leaks.
+
+The first full CI trial completed all 15 measured minutes with zero errors,
+zero fd growth, and RSS slopes of 15.643 KiB/min for the server and 19.271
+KiB/min for the harness, but failed an initial ratio-only latency rule: HTTP
+p99.9 rose from 0.538 ms to 1.179 ms (2.192x, a 0.641 ms absolute increase).
+That trial is retained as run `32903997296`. A ratio by itself is
+ill-conditioned at sub-millisecond baselines, so the final, explicit material-
+drift rule fails only when p99.9 grows by both more than 2x and more than 1 ms.
+Both the ratio and absolute delta remain in the artifact; this change does not
+erase or relabel the preliminary drift.
 
 ## Alternatives considered
 

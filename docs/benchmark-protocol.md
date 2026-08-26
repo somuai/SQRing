@@ -1,8 +1,78 @@
 # SQRing benchmark protocol
 
-Measured results only are recorded here. Broader Redis/Dragonfly, native-memory,
-p99.9, and soak comparisons belong to Goal 11; this Goal 6 section isolates the
-registered-buffer change required before those full-system measurements.
+Measured results only are recorded here. Goal 11 contains the full
+Redis/Dragonfly, native-memory, p99.9, and soak evidence; the Goal 6 section
+separately isolates the registered-buffer change.
+
+## Goal 11: full-system benchmark
+
+These rows are the unretried result from successful fixed-environment job
+[`32926235201`](https://github.com/somuai/SQRing/actions/runs/32926235201),
+commit `72dc2935590f98ad12f6ecac88a5ca96c107b305`. The pinned runner label was
+`ubuntu-24.04`; the realized machine was Linux x86-64, kernel
+`6.17.0-1022-azure`, Intel Xeon Platinum 8370C at 2.80 GHz, two logical CPUs,
+8,127,868 KiB memory, and Rust 1.98.0. Each RESP server ran alone with two CPUs
+and 1 GiB RAM. Redis 8.8.2 used image ID
+`sha256:dd2137874a0a40eeada9667818ec7cb1f753ea2f4ca945b74b429beda9a3f904`;
+Dragonfly 1.40.0 used
+`sha256:908b0387bf663ca41a43f85b5ca266b5f70647a7c5afc21c19474045fe67de4a`.
+
+RESP rows contain 100,000 observations after 1,000 warmups. They use persistent
+connections, sequential 32-byte keys, 128-byte values, and counterbalanced
+1,000-operation batches. SQRing is a forced Monoio `IoUringDriver`; the
+baseline is the `redis` crate on Tokio/epoll. Neither backend showed the
+predeclared greater-than-2x suspicious advantage, so no confirmation row was
+triggered.
+
+| Backend | Client | p50 | p95 | p99 | p99.9 | Throughput |
+|---|---|---:|---:|---:|---:|---:|
+| Redis 8.8.2 | SQRing / io_uring | 73.214 us | 80.874 us | 89.004 us | 203.889 us | 13,419.4 ops/s |
+| Redis 8.8.2 | `redis` / Tokio epoll | 74.898 us | 82.567 us | 90.494 us | 144.859 us | 13,244.1 ops/s |
+| Dragonfly 1.40.0 | SQRing / io_uring | 88.026 us | 107.525 us | 115.465 us | 236.592 us | 11,193.0 ops/s |
+| Dragonfly 1.40.0 | `redis` / Tokio epoll | 90.764 us | 109.662 us | 117.451 us | 229.032 us | 11,080.3 ops/s |
+
+Native steady-state rows contain 100,000 observations after 1,000 warmups,
+except semantic retrieval, WAL, and snapshot publication, which contain 10,000
+observations after 100 warmups. The 32 agent IDs are interleaved. Snapshot
+throughput sums exactly the publication intervals represented by its latency
+samples; setup WAL appends are excluded.
+
+| Native operation | p50 | p95 | p99 | p99.9 | Throughput |
+|---|---:|---:|---:|---:|---:|
+| Episodic append, no vector | 0.674 us | 1.935 us | 3.053 us | 7.608 us | 1,057,929.0 ops/s |
+| Recent retrieve, limit 10 | 1.924 us | 3.704 us | 3.738 us | 9.038 us | 429,101.1 ops/s |
+| ANN semantic retrieve, 1,024 records/agent | 0.958 ms | 1.115 ms | 1.311 ms | 1.398 ms | 1,028.0 ops/s |
+| Tool-cache put | 226.644 us | 437.625 us | 456.077 us | 578.575 us | 4,056.4 ops/s |
+| Tool-cache hot hit | 1.066 us | 1.129 us | 2.008 us | 5.774 us | 883,146.6 ops/s |
+| Tool-cache delete | 314.073 us | 438.697 us | 457.530 us | 551.529 us | 3,532.2 ops/s |
+| Durable WAL append including `fdatasync` | 0.445 ms | 0.538 ms | 0.621 ms | 0.861 ms | 2,194.9 ops/s |
+| Atomic snapshot publication | 1.315 ms | 1.485 ms | 1.679 ms | 2.218 ms | 753.2 ops/s |
+
+The same CI run's official MCP Inspector 2.3.0 job passed on both stdio and
+Streamable HTTP. Benchmark and conformance passage do not imply retrieval-
+quality superiority over memory-intelligence systems.
+
+### Goal 11 soak result
+
+The same unretried run completed a 60-second warmup followed by exactly 900
+measured seconds with 100 HTTP workers, 32 agents, and a separate native-memory
+worker. It completed 89,874 HTTP and 89,363 native operations with zero errors.
+Server and harness fd deltas were both zero. Least-squares RSS slopes were
+14.714 and 25.543 KiB/min respectively, so the safety gate passed.
+
+| Soak window | HTTP p50 | HTTP p99 | HTTP p99.9 | Server RSS | Server fds |
+|---|---:|---:|---:|---:|---:|
+| Minute 1 | 0.107 ms | 0.321 ms | 0.388 ms | 9,532 KiB | 12 |
+| Minute 15 | 0.387 ms | 0.946 ms | 1.259 ms | 9,752 KiB | 12 |
+
+HTTP p99.9 increased 3.246x, an absolute 0.871 ms. The artifact's predeclared
+material classifier requires both greater than 2x and greater than 1 ms, so its
+flag is false; the relative drift is nevertheless reported rather than called
+flat. Two rejected preliminary trials observed 2.192x and 2.450x p99.9 growth.
+The repeated drift is a negative latency-stability observation whose cause was
+not isolated by this goal. It did not coincide with errors, fd growth, or an
+unbounded RSS slope. Every one-minute sample is committed in
+[`docs/benchmarks/goal11-soak-72dc293.json`](benchmarks/goal11-soak-72dc293.json).
 
 ## Goal 10: exact KNN ceiling and ANN decision
 

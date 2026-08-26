@@ -119,6 +119,21 @@ new RESP-readiness retry used Monoio's timer without enabling the runtime time
 driver. The accepted runtime explicitly enables that driver. Backend commands
 inside measured rows are still never retried.
 
+## Accepted evidence
+
+Run [`32926235201`](https://github.com/somuai/SQRing/actions/runs/32926235201)
+is green on exact commit `72dc2935590f98ad12f6ecac88a5ca96c107b305`.
+The benchmark job completed Redis 8.8.2 and real Dragonfly 1.40.0 rows, native
+memory and persistence rows, and the p99.9 self-check/regression-gate proof
+without a retry. Official MCP Inspector 2.3.0 passed on both stdio and
+Streamable HTTP. The 15-minute soak passed its safety gate with 89,874 HTTP
+operations, 89,363 native operations, zero errors, zero server/harness fd
+delta, and 14.714/25.543 KiB/min server/harness RSS slopes. Its HTTP p99.9
+increased from 0.388 ms to 1.259 ms (3.246x, +0.871 ms), which is retained as
+a negative latency-drift observation. Exact tables are in
+`docs/benchmark-protocol.md`; every soak sample is in
+`docs/benchmarks/goal11-soak-72dc293.json`.
+
 ## Alternatives considered
 
 - **Keep the in-process MCP `bench_compare` as evidence.** Rejected: it has a

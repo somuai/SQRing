@@ -90,6 +90,13 @@ drift rule fails only when p99.9 grows by both more than 2x and more than 1 ms.
 Both the ratio and absolute delta remain in the artifact; this change does not
 erase or relabel the preliminary drift.
 
+A full local regression run also exposed a pre-existing observability-test
+race: its tracing subscriber was thread-local even though the assertion covers
+the gateway's upstream and shard boundaries. The test now installs its capture
+subscriber globally for the lifetime of that test process, matching the
+production subscriber's scope. The failure was not accepted as an unrelated
+flake.
+
 ## Alternatives considered
 
 - **Keep the in-process MCP `bench_compare` as evidence.** Rejected: it has a

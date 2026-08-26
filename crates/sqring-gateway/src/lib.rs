@@ -1277,17 +1277,17 @@ mod tests {
             cache_agent_id: "trace-agent".into(),
             correlation_id: "goal8-correlation-42".into(),
         };
-        tracing::subscriber::with_default(subscriber, || {
-            block_on(gateway.handle(
-                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-                    "name":"memory_record","arguments":{
-                        "agent_id":"trace-agent","content":"trace me"
-                    }
-                }}),
-                &context,
-            ))
-            .unwrap();
-        });
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("the tracing test owns this test process's global subscriber");
+        block_on(gateway.handle(
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"memory_record","arguments":{
+                    "agent_id":"trace-agent","content":"trace me"
+                }
+            }}),
+            &context,
+        ))
+        .unwrap();
         let trace = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
         assert!(trace.contains("sqring.gateway.request"), "{trace}");
         assert!(trace.contains("sqring.gateway.upstream"), "{trace}");

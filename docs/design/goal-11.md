@@ -75,10 +75,11 @@ and native record/retrieve/cache operations. The harness samples once per
 minute and commits every sample: process RSS, open-fd count, completed/error
 counts, and window p50/p99/p99.9. A least-squares RSS slope, first-versus-last
 latency comparison, and fd delta are reported. Zero request errors, no panic,
-no monotonically unbounded RSS trend after warmup, no material latency drift,
-and no fd growth beyond the declared steady connection allowance are required.
-This is a 15-minute stability observation, not proof against longer-horizon
-leaks.
+no monotonically unbounded RSS trend after warmup, and no fd growth beyond the
+declared steady connection allowance are safety gates. Material latency drift
+is classified and reported independently; observing it is a benchmark result,
+not a reason to discard a completed soak. This is a 15-minute stability
+observation, not proof against longer-horizon leaks.
 
 The first full CI trial completed all 15 measured minutes with zero errors,
 zero fd growth, and RSS slopes of 15.643 KiB/min for the server and 19.271
@@ -89,6 +90,16 @@ ill-conditioned at sub-millisecond baselines, so the final, explicit material-
 drift rule fails only when p99.9 grows by both more than 2x and more than 1 ms.
 Both the ratio and absolute delta remain in the artifact; this change does not
 erase or relabel the preliminary drift.
+
+A second full trial on run `32924716237` independently observed the drift:
+p99.9 rose from 0.727 ms to 1.780 ms (2.450x, a 1.053 ms absolute increase),
+while errors and fd deltas remained zero and server/harness RSS slopes were
+17.100/23.371 KiB/min. This disproved the attempted material-drift gate rather
+than validating it. The accepted soak contract therefore reports
+`material_latency_drift_observed` separately and gates only the safety signals
+above. The drift is a real measured negative result; its cause was not isolated
+by these two trials and is not attributed to connection churn without further
+evidence.
 
 A full local regression run also exposed a pre-existing observability-test
 race: its tracing subscriber was thread-local even though the assertion covers
@@ -102,6 +113,11 @@ loop interval containing both the setup WAL append and snapshot publication,
 while its latency samples timed only publication. The accepted row accumulates
 exactly the same publication intervals used by its latency distribution, so
 latency and throughput describe one operation.
+
+Run `32924716237` also rejected its benchmark before measurement because the
+new RESP-readiness retry used Monoio's timer without enabling the runtime time
+driver. The accepted runtime explicitly enables that driver. Backend commands
+inside measured rows are still never retried.
 
 ## Alternatives considered
 

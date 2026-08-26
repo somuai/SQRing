@@ -106,7 +106,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     return Err("Goal 11 authoritative benchmarks run only on Linux io_uring".into());
 
     #[cfg(target_os = "linux")]
-    let mut runtime = monoio::RuntimeBuilder::<Driver>::new().build()?;
+    let mut runtime = monoio::RuntimeBuilder::<Driver>::new()
+        .enable_timer()
+        .build()?;
     #[cfg(target_os = "linux")]
     let artifact = runtime.block_on(run(&backend_name, &address, include_native))?;
     #[cfg(target_os = "linux")]

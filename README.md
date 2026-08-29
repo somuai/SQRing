@@ -1,139 +1,163 @@
-# SQRing ⚡
+# SQRing
 
-[![Rust](https://img.shields.io/badge/Rust-1.75%2B-orange.svg?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
-[![io_uring](https://img.shields.io/badge/Linux-io__uring-blue.svg?style=for-the-badge&logo=linux)](https://man7.org/linux/man-pages/man7/io_uring.7.html)
-[![MCP Protocol](https://img.shields.io/badge/MCP-2024--11--05-green.svg?style=for-the-badge)](https://modelcontextprotocol.io/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
+SQRing is an MCP-native Rust infrastructure layer for AI agent memory: it combines a `monoio`/`io_uring` transport and RESP2 client with a thread-per-core native store for episodic memory, embeddings, and tool-call caching, and it can transparently wrap an existing MCP server. It is not a competitor to Mem0, Zep, or Letta on fact extraction, deduplication, retrieval accuracy, or other memory-intelligence capabilities; SQRing is the systems layer underneath them.
 
-> **High-Performance `io_uring` State Engine & Dual-Transport Model Context Protocol (MCP) Server for Autonomous AI Agent Infrastructure.**
+## Quick start
 
----
+SQRing requires a Rust toolchain. Redis or Dragonfly must be reachable at
+`127.0.0.1:6379` when using the RESP2 key-value tools.
 
-## 📌 Executive Overview
-
-**SQRing** is a specialized, systems-level Model Context Protocol (MCP) server written in **Rust** designed to solve I/O latency bottlenecks in autonomous AI agent memory access. 
-
-Traditional Redis wrappers rely on `epoll` event loops, incurring heavy Linux kernel context-switching overhead per tool call. SQRing replaces `epoll` with ByteDance's **`monoio`** thread-per-core runtime, leveraging Linux **`io_uring` submission queue rings** to batch I/O requests and deliver **2x throughput** with **sub-60µs p99 tail latency**.
-
----
-
-## 🚀 Key Features
-
-* **⚡ io_uring Submission Queue Ring Engine:** Direct kernel ring-buffer I/O eliminating `epoll_wait` syscall round-trips.
-* **🤖 Native Model Context Protocol (MCP):** Zero-IPC wrapper overhead—implements MCP JSON-RPC protocol natively in Rust.
-* **📊 Microsecond-Level Benchmarking:** In-process latency profiler (`bench_compare`) powered by `hdrhistogram` measuring p50, p95, and p99 latencies.
-* **🛡️ Thread-per-Core Architecture:** Built on `monoio` for zero lock contention and thread pinning.
-* **🤖 Python AI Agent Demo:** Out-of-the-box demo client (`agent/agent.py`) showcasing automated tool discovery, state management, and benchmarking.
-
----
-
-## 🏗️ Architecture
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    AI Agent Frameworks                          │
-│         (Claude Code / LangGraph / CrewAI / Python)             │
-└────────────────────────────────┬────────────────────────────────┘
-                                 │
-                     stdio / JSON-RPC 2.0 (MCP)
-                                 │
-                                 ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                       SQRing MCP Server                         │
-│   ┌───────────────────┐    ┌────────────────────────────────┐   │
-│   │ MCP Router        │    │  In-Process Benchmarking       │   │
-│   │ (mcp.rs)          │    │  (bench.rs + hdrhistogram)     │   │
-│   └─────────┬─────────┘    └────────────────────────────────┘   │
-│             │                                                   │
-│             ▼                                                   │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │ Async RESP2 Redis Client (resp.rs)                      │   │
-│   └─────────────────────────┬───────────────────────────────┘   │
-│                             │                                   │
-│              monoio Runtime (io_uring SQ/CQ Rings)              │
-└─────────────────────────────┼───────────────────────────────────┘
-                              │ Syscall-free Submission Queue Ring
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                          Redis Server                           │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## ⚡ Performance Benchmark: `io_uring` vs `epoll`
-
-| Metric | `io_uring` (SQRing) | `epoll` (Tokio Baseline) | Performance Gain |
-| :--- | :---: | :---: | :---: |
-| **Total Execution Time** | **34 ms** | 68 ms | **50% Reduction** |
-| **Avg Per Operation** | **34.2 µs** | 68.6 µs | **2.01x Faster** |
-| **Throughput (Ops/sec)** | **29,267 QPS** | 14,587 QPS | **+100.6% Throughput** |
-| **p50 Latency** | **31 µs** | 62 µs | **2.00x Lower** |
-| **p95 Latency** | **43 µs** | 93 µs | **2.16x Lower** |
-| **p99 Latency** | **57 µs** | 114 µs | **2.00x Lower Tail Lag** |
-
----
-
-## 🛠️ MCP Tools Reference
-
-SQRing exposes the following MCP tools to AI agents:
-
-| MCP Tool Name | Description | Required Arguments |
-| :--- | :--- | :--- |
-| `redis_set` | SET key-value pair via `io_uring` backend | `key` (string), `value` (string) |
-| `redis_get` | GET value by key via `io_uring` backend | `key` (string) |
-| `redis_del` | DEL key via `io_uring` backend | `key` (string) |
-| `redis_hset` | HSET hash field-value pair | `key` (string), `field` (string), `value` (string) |
-| `redis_hget` | HGET hash field value | `key` (string), `field` (string) |
-| `bench_compare` | Run in-process head-to-head `io_uring` vs `epoll` benchmark | `iterations` (integer, default: 1000) |
-
----
-
-## 📦 Quick Start & Demo
-
-### 1. Prerequisites
-* **Rust 1.75+** (`cargo`)
-* **Redis Server** (`redis-server`)
-* **Python 3.10+** (for agent demo)
-
-### 2. Running the Demo
-
-```bash
-# Clone the repository
+```sh
 git clone https://github.com/somuai/SQRing.git
 cd SQRing
-
-# Run the automated demo script (starts Redis, compiles release binary, & runs agent demo)
-./demo.sh
+cargo build --release --locked
 ```
 
-### 3. Using with Claude Code / MCP Clients
+Run the default line-delimited JSON-RPC stdio transport:
 
-Add SQRing to your `mcpServers` configuration:
-
-```json
-{
-  "mcpServers": {
-    "sqring": {
-      "command": "/path/to/SQRing/target/release/iouring-mcp-redis",
-      "args": []
-    }
-  }
-}
+```sh
+./target/release/iouring-mcp-redis
 ```
 
----
+Run Streamable HTTP on `http://127.0.0.1:3000/mcp`:
 
-## 🗺️ Academic & Major Project Roadmap
+```sh
+./target/release/iouring-mcp-redis \
+  --transport http \
+  --listen 127.0.0.1:3000
+```
 
-* [x] **Phase 1:** Core `io_uring` RESP2 client & Stdio MCP Server implementation.
-* [x] **Phase 2:** Microsecond latency profiling suite using `hdrhistogram`.
-* [ ] **Phase 3:** Dual Transport Layer (Streamable HTTP / Server-Sent Events SSE).
-* [ ] **Phase 4:** Kernel Security Sandbox (Restricted opcodes & `epoll`/`kqueue` fallbacks).
-* [ ] **Phase 5:** Shared-nothing Thread-per-core Key Partitioning & Prometheus Telemetry Exporter.
+Linux uses native `io_uring` when the required capabilities and policy can be
+installed. SQRing otherwise falls back to its tested legacy epoll path; macOS
+uses the kqueue fallback.
 
----
+## Architecture
 
-## 📜 License
+SQRing has two kinds of state with deliberately different ownership rules:
 
-Distributed under the **MIT License**. See `LICENSE` for details.
+- Plain key-value state remains in Redis or Dragonfly and is accessed through
+  SQRing's RESP2 passthrough client. SQRing does not reimplement or manage that
+  backend's persistence.
+- Episodic records, embeddings, and the explicitly enabled tool-call cache are
+  SQRing-owned native state. They live in single-owner, thread-per-core shards;
+  SQRing's WAL and snapshots apply only to this state.
+
+```text
+┌───────────────────────────────────────────────────────────────────┐
+│                         AI agent / MCP client                     │
+└───────────────────────────────┬───────────────────────────────────┘
+                                │ stdio or Streamable HTTP
+                                ▼
+┌───────────────────────────────────────────────────────────────────┐
+│                              SQRing                              │
+│  MCP server / transparent gateway / bounded opt-in tool cache    │
+│                                                                   │
+│  ┌──────────────────────────┐  ┌───────────────────────────────┐  │
+│  │ RESP2 passthrough        │  │ Native thread-per-core store  │  │
+│  │ plain key-value state    │  │ episodic / embedding / cache  │  │
+│  └─────────────┬────────────┘  └──────────────┬────────────────┘  │
+│                │                              │ WAL + snapshots   │
+└────────────────┼──────────────────────────────┼───────────────────┘
+                 ▼                              ▼
+       ┌──────────────────┐           ┌──────────────────────┐
+       │ Redis/Dragonfly  │           │ SQRing-owned files   │
+       └──────────────────┘           └──────────────────────┘
+```
+
+## What's built
+
+Goals 1–11 are complete. The SHAs below are verified repository commits; links
+open their exact revisions.
+
+- **Goal 1 — Native memory model** ([`8eafe86`](https://github.com/somuai/SQRing/commit/8eafe863e12603003d1a63c1b4cc0546e971f985)): added bounded per-agent episodic records, exact cosine retrieval, and a TTL-aware tool-result cache.
+- **Goal 2 — Bounded hot tier** ([`2aeeefb`](https://github.com/somuai/SQRing/commit/2aeeefbfc15402826a0b3ebc7314484c4005b12b)): added an optional single-owner `mini-moka` hot tier without changing authoritative memory semantics.
+- **Goal 3 — Dual MCP transport** ([`c54647b`](https://github.com/somuai/SQRing/commit/c54647b3299ebef79ed3a39b26556acff8e54d93)): added Streamable HTTP alongside the existing stdio JSON-RPC transport.
+- **Goal 4 — Thread-per-core sharding** ([`39aca87`](https://github.com/somuai/SQRing/commit/39aca8721bd6da251d45029fd4bf2c2cf9c70401)): added bounded, consistently routed native-memory shards with runtime-generation supervision.
+- **Goal 5 — Transparent MCP gateway** ([`a9f8e3b`](https://github.com/somuai/SQRing/commit/a9f8e3bb186ab28b285c10003738ba5f379ed5ab)): added stdio and HTTP upstream passthrough, native memory-tool injection, and explicit opt-in result caching.
+- **Goal 6 — Native persistence** ([`3508b98`](https://github.com/somuai/SQRing/commit/3508b98d451f65543350e0137fbca57d195b2182)): added per-shard crash-safe WAL recovery, atomic snapshots, and measured opt-in registered buffers.
+- **Goal 7 — Restricted `io_uring` policy** ([`4de8611`](https://github.com/somuai/SQRing/commit/4de8611c6ae646e354adf7221bfb3dc7f9d4e4f0)): added application and kernel enforcement of a closed operation policy plus explicit seccomp fallback.
+- **Goal 8 — Production hardening** ([`ac5505c`](https://github.com/somuai/SQRing/commit/ac5505c2a55a4fe6509ca4d5c765d28d1c3cb15e)): added bounded admission, health and Prometheus endpoints, tracing, graceful shutdown, and container deployment artifacts.
+- **Goal 9 — Evidence-gated `io_uring` tuning** ([`322ab9a`](https://github.com/somuai/SQRing/commit/322ab9ad24197828d2e54d98c74a2541317ff382)): measured and rejected SQPOLL, multishot receive, and zero-copy send for the declared workloads.
+- **Goal 10 — Measured vector-index decision** ([`a4448d1`](https://github.com/somuai/SQRing/commit/a4448d11da167615273243e110222c2ac8ba9f1a)): kept exact search for small indexes and added a measured USearch HNSW accelerator with exact reranking and safe fallback.
+- **Goal 11 — Full-system evidence** ([`715bdf3`](https://github.com/somuai/SQRing/commit/715bdf318dce7239e54ffb6ab17208939701447d)): committed reproducible Redis/Dragonfly, native-memory, persistence, MCP Inspector, and 15-minute soak results.
+
+**Goal 12 is in progress.** Its benchmark processes, checkpoints, datasets,
+models, and results are not documented as complete here. **Goals 13–15 are
+upcoming.** No completed implementation or evidence is claimed for them.
+
+## Benchmark results
+
+The complete methodology, environment, workloads, caveats, and native-operation
+tables are in [`docs/benchmark-protocol.md`](docs/benchmark-protocol.md). The
+accepted Goal 11 RESP rows used 100,000 observations after 1,000 warmups:
+
+| Backend | Client | p99.9 |
+| --- | --- | ---: |
+| Redis 8.8.2 | SQRing / `io_uring` | 203.889 us |
+| Redis 8.8.2 | `redis` / Tokio epoll | 144.859 us |
+| Dragonfly 1.40.0 | SQRing / `io_uring` | 236.592 us |
+| Dragonfly 1.40.0 | `redis` / Tokio epoll | 229.032 us |
+
+The same accepted run completed a 60-second warmup and 900 measured seconds
+with 100 HTTP workers, 32 agents, and a separate native-memory worker. It
+completed 89,874 HTTP and 89,363 native operations with zero errors and zero
+server or harness file-descriptor delta. Server and harness RSS slopes were
+14.714 and 25.543 KiB/min. HTTP p99.9 increased from 0.388 ms in minute 1 to
+1.259 ms in minute 15 (3.246x, +0.871 ms); the protocol retains this as a
+negative latency-drift observation whose cause was not isolated.
+
+These measurements are infrastructure results for the declared environment and
+workloads. They do not establish retrieval-quality superiority.
+
+## Security
+
+Goal 7 enforces one build-specific `io_uring` policy in two layers. First, the
+patched Monoio driver rejects an SQE outside SQRing's closed allowlist before it
+is made visible to the kernel. Second, when supported, SQRing creates the ring
+with `IORING_SETUP_R_DISABLED`, installs the same kernel restrictions with
+`IORING_REGISTER_RESTRICTIONS`, and enables the ring only after installation
+succeeds. The optional registered-buffer build adds only its documented fixed
+I/O operations and register commands.
+
+For untrusted or general-purpose containers, the recommended posture is the
+container runtime's maintained default seccomp profile; blocked `io_uring`
+setup causes a logged fallback to the tested legacy driver. If native
+`io_uring` is an explicit requirement, add only `io_uring_setup`,
+`io_uring_enter`, and `io_uring_register` to that exact runtime profile. Do not
+use `seccomp=unconfined`, and do not treat the three-syscall overlay as a
+standalone profile. See [`docs/security/seccomp.md`](docs/security/seccomp.md)
+and [`docs/design/goal-7.md`](docs/design/goal-7.md).
+
+## Prior art
+
+- **Dragonfly** is the relevant thread-per-core, `io_uring`-oriented in-memory
+  engine prior art. SQRing's RESP2 path can use Redis or Dragonfly rather than
+  replacing their key-value engines.
+- **The MCP gateway landscape** includes Kong, Traefik Hub, IBM ContextForge,
+  Supergateway, `mcp-proxy`, and MetaMCP. Their emphasis is generally
+  aggregation or governance; SQRing's narrower delta is raw-protocol
+  passthrough plus native thread-per-core memory tools and explicitly
+  configured local result caching.
+- **Mem0, Zep, and Letta** provide richer memory intelligence, including
+  capabilities SQRing does not claim. **Redis Agent Memory Server** is the
+  closest existing system on paper because it is Redis-backed and MCP-native
+  with working and long-term memory tiers. SQRing's delta is its Rust,
+  `monoio`/`io_uring`, thread-per-core infrastructure and its ability to wrap
+  another MCP server; it has not run LoCoMo or LongMemEval and makes no
+  retrieval-quality comparison.
+
+## License
+
+SQRing is distributed under the [MIT License](LICENSE).
+
+## Contributing
+
+Before opening a pull request, read [`AGENTS.md`](AGENTS.md), add or update the
+relevant design evidence, and run the locked workspace tests, Clippy, and
+format checks. Performance statements must be reproducible measurements, not
+estimates.
+
+## Vulnerability reporting
+
+Please follow [`SECURITY.md`](SECURITY.md). Do not publish exploit details in a
+public issue when private GitHub vulnerability reporting is available.

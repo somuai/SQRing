@@ -54,7 +54,7 @@ async fn create_invalid_path() {
 async fn create_directory_with_special_characters() {
     let temp_dir = tempdir().unwrap();
 
-    let path = temp_dir.path().join("foo/😀");
+    let path = temp_dir.path().join("foo/\u{1f600}");
 
     fs::create_dir_all(&path).await.unwrap();
 

@@ -30,7 +30,7 @@ To use monoio, you need rust 1.75. If you already installed it, please make sure
 
 Also, if you want to use io_uring, you must make sure your kernel supports it([5.6+](docs/en/platform-support.md)). And, memlock is [configured as a proper number](docs/en/memlock.md). If your kernel version does not meet the requirements, you can try to use the legacy driver to start, currently supports Linux and macOS([ref here](/docs/en/use-legacy-driver.md)).
 
-🚧Experimental windows support is on the way.
+Experimental Windows support is on the way.
 
 Here is a basic example of how to use Monoio.
 

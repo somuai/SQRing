@@ -582,7 +582,7 @@ pub fn memory_tools() -> Vec<Value> {
     vec![
         tool(
             "memory_record",
-            "Append an episodic memory record",
+            "Append an episodic memory record; reaching the per-agent retention cap evicts that agent's oldest retained record",
             json!({
                 "type":"object", "properties": {
                     "agent_id":{"type":"string"}, "content":{"type":"string"},
@@ -590,6 +590,8 @@ pub fn memory_tools() -> Vec<Value> {
                     "metadata":{"type":"object"}
                 }, "required":["agent_id","content"]
             }),
+            false,
+            true,
         ),
         tool(
             "memory_record_delete",
@@ -599,6 +601,8 @@ pub fn memory_tools() -> Vec<Value> {
                     "agent_id":{"type":"string"}, "record_id":{"type":"integer","minimum":1}
                 }, "required":["agent_id","record_id"]
             }),
+            false,
+            true,
         ),
         tool(
             "memory_retrieve",
@@ -610,27 +614,50 @@ pub fn memory_tools() -> Vec<Value> {
                     "limit":{"type":"integer","minimum":1,"default":10}
                 }, "required":["agent_id"]
             }),
+            true,
+            false,
         ),
         tool(
             "memory_tool_call_cache_put",
-            "Store an explicit tool-call cache result",
+            "Store or replace an explicit tool-call cache result",
             cache_schema(true),
+            false,
+            true,
         ),
         tool(
             "memory_tool_call_cache_get",
             "Read an explicit tool-call cache result",
             cache_schema(false),
+            true,
+            false,
         ),
         tool(
             "memory_tool_call_cache_delete",
             "Delete an explicit tool-call cache result",
             cache_schema(false),
+            false,
+            true,
         ),
     ]
 }
 
-fn tool(name: &str, description: &str, input_schema: Value) -> Value {
-    json!({"name":name, "description":description, "inputSchema":input_schema})
+fn tool(
+    name: &str,
+    description: &str,
+    input_schema: Value,
+    read_only: bool,
+    destructive: bool,
+) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": input_schema,
+        "annotations": {
+            "readOnlyHint": read_only,
+            "openWorldHint": false,
+            "destructiveHint": destructive
+        }
+    })
 }
 
 fn cache_schema(put: bool) -> Value {

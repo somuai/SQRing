@@ -49,7 +49,12 @@ async fn handle_parsed_request(req: Value, protocol_version: &str) -> Option<Val
                 "tools": [
                     {
                         "name": "redis_set",
-                        "description": "SET key value (io_uring backend)",
+                        "description": "Set or overwrite a key-value pair in the configured Redis or Dragonfly backend; SQRing uses io_uring when available and otherwise uses its supported fallback",
+                        "annotations": {
+                            "readOnlyHint": false,
+                            "openWorldHint": false,
+                            "destructiveHint": true
+                        },
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -61,7 +66,12 @@ async fn handle_parsed_request(req: Value, protocol_version: &str) -> Option<Val
                     },
                     {
                         "name": "redis_get",
-                        "description": "GET key (io_uring backend)",
+                        "description": "Read a value from the configured Redis or Dragonfly backend",
+                        "annotations": {
+                            "readOnlyHint": true,
+                            "openWorldHint": false,
+                            "destructiveHint": false
+                        },
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -72,7 +82,12 @@ async fn handle_parsed_request(req: Value, protocol_version: &str) -> Option<Val
                     },
                     {
                         "name": "redis_del",
-                        "description": "DEL key (io_uring backend)",
+                        "description": "Permanently delete a key from the configured Redis or Dragonfly backend",
+                        "annotations": {
+                            "readOnlyHint": false,
+                            "openWorldHint": false,
+                            "destructiveHint": true
+                        },
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -83,7 +98,12 @@ async fn handle_parsed_request(req: Value, protocol_version: &str) -> Option<Val
                     },
                     {
                         "name": "redis_hset",
-                        "description": "HSET key field value (io_uring backend)",
+                        "description": "Set or overwrite a hash field in the configured Redis or Dragonfly backend",
+                        "annotations": {
+                            "readOnlyHint": false,
+                            "openWorldHint": false,
+                            "destructiveHint": true
+                        },
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -96,7 +116,12 @@ async fn handle_parsed_request(req: Value, protocol_version: &str) -> Option<Val
                     },
                     {
                         "name": "redis_hget",
-                        "description": "HGET key field (io_uring backend)",
+                        "description": "Read a hash field from the configured Redis or Dragonfly backend",
+                        "annotations": {
+                            "readOnlyHint": true,
+                            "openWorldHint": false,
+                            "destructiveHint": false
+                        },
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -108,7 +133,12 @@ async fn handle_parsed_request(req: Value, protocol_version: &str) -> Option<Val
                     },
                     {
                         "name": "bench_compare",
-                        "description": "Head-to-head io_uring vs epoll latency benchmark",
+                        "description": "Write or overwrite bench_key_* values while comparing SQRing client latency with a Tokio epoll baseline",
+                        "annotations": {
+                            "readOnlyHint": false,
+                            "openWorldHint": false,
+                            "destructiveHint": true
+                        },
                         "inputSchema": {
                             "type": "object",
                             "properties": {

@@ -1,5 +1,7 @@
 //! Shared statistics and regression gates for the Goal 11 harness.
 
+pub mod goal12;
+
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

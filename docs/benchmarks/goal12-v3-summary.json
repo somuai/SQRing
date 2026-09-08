@@ -1,0 +1,60 @@
+{
+  "format_version": 1,
+  "protocol_version": "sqring-goal12-v3",
+  "raw_artifact_location": "/Volumes/T7 Shield/SQRing-goal12/results/qwen3-embedding-0.6b-v3/",
+  "aggregate_sha256": "18e4a7e7ebdcc3c610074f4667c7fded5d24f419ec6280c845a958ad7c6eadea",
+  "manifest_sha256": "83d3823db553f82ae8df915c6efd934ba26aa6b4fc2a9611befb873a0edf84d5",
+  "retrieval_sha256": "ef1f4c33a3a76e4096fd043059a06d39619517b53685c9c38d5b973185b679f7",
+  "row_counts": {
+    "retrieval": 2486,
+    "answers": 2486,
+    "judgements": 2486,
+    "error_rows": 0
+  },
+  "models": {
+    "embedding": "Qwen3-Embedding-0.6B-Q8_0.gguf",
+    "reader_and_judge": "Qwen3-8B-Q4_K_M.gguf",
+    "temperature": 0
+  },
+  "answer_quality": {
+    "longmemeval_all": {
+      "denominator": 500,
+      "exact_match": 0.086,
+      "token_f1": 0.19136667374166802,
+      "judge_accuracy": 0.606
+    },
+    "locomo_categories_1_4": {
+      "denominator": 1540,
+      "exact_match": 0.0512987012987013,
+      "token_f1": 0.2852969431703193,
+      "judge_accuracy": 0.9103896103896104
+    },
+    "locomo_category_5": {
+      "denominator": 446,
+      "exact_match": 0.0,
+      "token_f1": 0.00029895366218236175,
+      "judge_accuracy": 0.8834080717488789
+    },
+    "locomo_all": {
+      "denominator": 1986,
+      "exact_match": 0.039778449144008056,
+      "token_f1": 0.2212943735224698,
+      "judge_accuracy": 0.904330312185297
+    }
+  },
+  "retrieval": {
+    "longmemeval_s_cleaned_at_20": {
+      "denominator": 470,
+      "ndcg": 0.9237224343738772,
+      "recall_any": 0.9957446808510638,
+      "recall_all": 0.9765957446808511
+    },
+    "locomo10_at_200": {
+      "denominator": 1536,
+      "ndcg": 0.5397654724138833,
+      "recall_any": 0.9427083333333334,
+      "recall_all": 0.8723958333333334
+    }
+  },
+  "comparability": "Within-project baseline only: local Qwen3-8B answers and judges replace published proprietary/70B judges; SQRing has no fact extraction, deduplication, consolidation, graph, or reranking layer."
+}

@@ -4,6 +4,46 @@ Measured results only are recorded here. Goal 11 contains the full
 Redis/Dragonfly, native-memory, p99.9, and soak evidence; the Goal 6 section
 separately isolates the registered-buffer change.
 
+## Goal 12: full LongMemEval and LoCoMo retrieval baseline
+
+The complete `sqring-goal12-v3` run processed all 500 LongMemEval-S cleaned
+questions and all 1,986 LoCoMo questions. The raw retrieval, answer, judgement,
+manifest, and aggregate artifacts are retained on the external SSD at
+`/Volumes/T7 Shield/SQRing-goal12/results/qwen3-embedding-0.6b-v3/`; the
+committed compact summary is
+[`docs/benchmarks/goal12-v3-summary.json`](benchmarks/goal12-v3-summary.json).
+The aggregate SHA-256 is
+`18e4a7e7ebdcc3c610074f4667c7fded5d24f419ec6280c845a958ad7c6eadea`.
+All 2,486 retrieval rows, 2,486 answers, and 2,486 judgements are present;
+each file has zero error rows. The run manifest SHA-256 is
+`83d3823db553f82ae8df915c6efd934ba26aa6b4fc2a9611befb873a0edf84d5` and the
+retrieval artifact SHA-256 is
+`ef1f4c33a3a76e4096fd043059a06d39619517b53685c9c38d5b973185b679f7`.
+
+| Dataset / slice | Questions | Exact match | Token F1 | Local-judge accuracy |
+|---|---:|---:|---:|---:|
+| LongMemEval-S cleaned, all | 500 | 0.086000 | 0.191367 | 0.606000 |
+| LoCoMo, categories 1–4 | 1,540 | 0.051299 | 0.285297 | 0.910390 |
+| LoCoMo, category 5 adversarial/unanswerable | 446 | 0.000000 | 0.000299 | 0.883408 |
+| LoCoMo, all categories | 1,986 | 0.039778 | 0.221294 | 0.904330 |
+
+Retrieval metrics are recorded in the compact summary for every declared
+cutoff. At the reader cutoffs, LongMemEval-S cleaned nDCG@20 is `0.923722`
+over 470 non-abstention questions, and LoCoMo nDCG@200 is `0.539765` over
+1,536 comparable retrieval questions. The answerer and judge are the local
+`Qwen3-8B-Q4_K_M.gguf` model at temperature zero; embeddings use
+`Qwen3-Embedding-0.6B-Q8_0.gguf`. Because the published benchmark rows use
+GPT-4/GPT-4o or other supported judge models, these answer-quality numbers are
+within-project infrastructure baselines and are not directly comparable to
+Mem0, Zep, or other published proprietary-judge results. LoCoMo uses the
+pinned Mem0 protocol revision recorded in the manifest. SQRing has no fact
+extraction, deduplication, consolidation, temporal invalidation, entity graph,
+or cross-encoder reranking layer; the scores therefore describe a minimal
+native retrieval implementation, not a competitive claim against
+memory-intelligence systems. The LoCoMo license also means these results are
+for the documented non-commercial student research use; the dataset and raw
+derived artifacts are not committed here.
+
 ## Goal 11: full-system benchmark
 
 These rows are the unretried result from successful fixed-environment job

@@ -247,3 +247,26 @@ presented as full-corpus bit-equivalence; the evidence is the single official
 identical. The mixed execution setting is therefore disclosed with the final
 result rather than hidden as if the entire cache had been generated in one
 process configuration.
+
+## Final full-release result
+
+The `sqring-goal12-v3` run completed all 500 LongMemEval-S cleaned questions
+and all 1,986 LoCoMo questions. It produced 2,486 retrieval rows, 2,486
+answers, and 2,486 judgements with zero error rows. The exact measured scores,
+retrieval cutoffs, provenance hashes, and limitations are in the committed
+[`docs/benchmarks/goal12-v3-summary.json`](../benchmarks/goal12-v3-summary.json)
+and in the Goal 12 section of `docs/benchmark-protocol.md`; raw JSONL remains
+on the external SSD and is not committed.
+
+The answer-quality results are LongMemEval all: exact match `0.086000`, token
+F1 `0.191367`, local-judge accuracy `0.606000`; LoCoMo categories 1–4: exact
+match `0.051299`, token F1 `0.285297`, local-judge accuracy `0.910390`; LoCoMo
+category 5: exact match `0.000000`, token F1 `0.000299`, local-judge accuracy
+`0.883408`; and LoCoMo all categories: exact match `0.039778`, token F1
+`0.221294`, local-judge accuracy `0.904330`. These are within-project scores,
+not comparisons to published GPT-4/GPT-4o-judged rows: the answerer and judge
+were local Qwen3-8B at temperature zero. SQRing has no fact extraction,
+deduplication, consolidation, temporal invalidation, entity graph, or
+cross-encoder reranking layer, so the results describe a minimal
+infrastructure-layer implementation rather than a competitive claim against
+Mem0, Zep, Graphiti, Letta, or Redis Agent Memory Server.

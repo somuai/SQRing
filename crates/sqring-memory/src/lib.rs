@@ -1855,6 +1855,600 @@ mod tests {
         );
     }
 
+    #[test]
+    fn validation_helpers_reject_every_publicly_invalid_boundary() {
+        for invalid in [
+            MemoryStoreConfig {
+                max_records: 0,
+                ..config()
+            },
+            MemoryStoreConfig {
+                max_cache_entries: 0,
+                ..config()
+            },
+            MemoryStoreConfig {
+                max_vector_dimensions: 0,
+                ..config()
+            },
+            MemoryStoreConfig {
+                max_retrieve_limit: 0,
+                ..config()
+            },
+            MemoryStoreConfig {
+                hot_tier: Some(HotTierConfig {
+                    max_record_entries: 0,
+                    max_tool_entries: 1,
+                    time_to_live: Duration::from_secs(1),
+                }),
+                ..config()
+            },
+            MemoryStoreConfig {
+                hot_tier: Some(HotTierConfig {
+                    max_record_entries: 1,
+                    max_tool_entries: 0,
+                    time_to_live: Duration::from_secs(1),
+                }),
+                ..config()
+            },
+            MemoryStoreConfig {
+                hot_tier: Some(HotTierConfig {
+                    max_record_entries: 1,
+                    max_tool_entries: 1,
+                    time_to_live: Duration::ZERO,
+                }),
+                ..config()
+            },
+        ] {
+            assert!(MemoryStore::new(invalid).is_err());
+        }
+
+        assert_eq!(
+            validate_non_empty("", "empty"),
+            Err(MemoryError::InvalidInput("empty"))
+        );
+        assert_eq!(
+            metadata_object(&json!(null)),
+            Err(MemoryError::InvalidInput("metadata must be a JSON object"))
+        );
+        assert_eq!(
+            validate_vector(&[], 4),
+            Err(MemoryError::InvalidInput("vector must be non-empty"))
+        );
+        assert_eq!(
+            validate_vector(&[1.0, 2.0], 1),
+            Err(MemoryError::CapacityExceeded {
+                resource: "vector dimensions",
+                limit: 1,
+            })
+        );
+        assert_eq!(
+            validate_vector(&[f32::NEG_INFINITY], 4),
+            Err(MemoryError::NonFiniteVector)
+        );
+        assert_eq!(
+            validate_limit(0, 1),
+            Err(MemoryError::InvalidInput("limit must be positive"))
+        );
+        assert_eq!(
+            validate_limit(2, 1),
+            Err(MemoryError::CapacityExceeded {
+                resource: "retrieve limit",
+                limit: 1,
+            })
+        );
+
+        assert!(matches!(
+            canonical_cache_key(&ToolCallCacheKey::new("", "tool", json!({}))),
+            Err(MemoryError::InvalidInput("agent_id must be non-empty"))
+        ));
+        assert!(matches!(
+            canonical_cache_key(&ToolCallCacheKey::new("agent", "", json!({}))),
+            Err(MemoryError::InvalidInput("tool_name must be non-empty"))
+        ));
+        assert!(matches!(
+            canonical_cache_key(&ToolCallCacheKey::new("agent", "tool", json!(null))),
+            Err(MemoryError::InvalidInput("arguments must be a JSON object"))
+        ));
+
+        for encoded in [
+            "not-json",
+            "{}",
+            "[]",
+            "[\"agent\",\"tool\"]",
+            "[1,\"tool\",{}]",
+            "[\"agent\",1,{}]",
+            "[\"agent\",\"tool\",[]]",
+        ] {
+            assert!(
+                validate_stored_canonical_cache_key(encoded).is_err(),
+                "{encoded}"
+            );
+        }
+        assert_eq!(
+            expiry_at(instant(1), Duration::ZERO),
+            Err(MemoryError::InvalidInput("ttl must be positive"))
+        );
+        assert!(expiry_at(instant(1), Duration::MAX).is_err());
+
+        let value = json!({"z": [true, null, 3], "a": {"y": "value", "b": false}});
+        assert_eq!(
+            canonical_json(&value),
+            r#"{"a":{"b":false,"y":"value"},"z":[true,null,3]}"#
+        );
+        assert_eq!(cosine_similarity(&[1.0, 0.0], &[1.0, 0.0]), Ok(1.0));
+        assert_eq!(cosine_similarity(&[0.0], &[1.0]), Ok(0.0));
+
+        let empty_stats = HotTierStats::default();
+        assert_eq!(empty_stats.lookups(), 0);
+        assert_eq!(empty_stats.hits(), 0);
+        assert_eq!(empty_stats.hit_rate(), None);
+    }
+
+    #[test]
+    fn image_import_rejects_every_authoritative_invariant_and_skips_expired_cache() {
+        let store_config = config();
+        let record = MemoryRecord {
+            id: 1,
+            agent_id: "agent".to_owned(),
+            content: "record".to_owned(),
+            metadata: Map::new(),
+            created_at: instant(1),
+            vector_indexed: false,
+        };
+        let base = MemoryStoreImage {
+            format_version: MemoryStoreImage::FORMAT_VERSION,
+            next_record_id: 2,
+            records: vec![StoredRecord {
+                record: record.clone(),
+                vector: None,
+            }],
+            cache: vec![],
+        };
+
+        let mut wrong_version = base.clone();
+        wrong_version.format_version += 1;
+        assert_eq!(
+            MemoryStore::from_image(store_config.clone(), wrong_version, instant(2)).err(),
+            Some(MemoryError::InvalidInput(
+                "unsupported memory image format version"
+            ))
+        );
+        let mut zero_next_id = base.clone();
+        zero_next_id.next_record_id = 0;
+        assert_eq!(
+            MemoryStore::from_image(store_config.clone(), zero_next_id, instant(2)).err(),
+            Some(MemoryError::InvalidInput("next_record_id must be positive"))
+        );
+
+        let mut empty_agent = base.clone();
+        empty_agent.records[0].record.agent_id.clear();
+        assert_eq!(
+            MemoryStore::from_image(store_config.clone(), empty_agent, instant(2)).err(),
+            Some(MemoryError::InvalidInput("agent_id must be non-empty"))
+        );
+        let mut empty_content = base.clone();
+        empty_content.records[0].record.content.clear();
+        assert_eq!(
+            MemoryStore::from_image(store_config.clone(), empty_content, instant(2)).err(),
+            Some(MemoryError::InvalidInput("content must be non-empty"))
+        );
+        for invalid_id in [0, 2] {
+            let mut invalid = base.clone();
+            invalid.records[0].record.id = invalid_id;
+            assert_eq!(
+                MemoryStore::from_image(store_config.clone(), invalid, instant(2)).err(),
+                Some(MemoryError::InvalidInput(
+                    "snapshot record ID is outside the allocated range"
+                ))
+            );
+        }
+
+        let vector_record = StoredRecord {
+            record: MemoryRecord {
+                vector_indexed: true,
+                ..record.clone()
+            },
+            vector: Some(vec![1.0, 0.0]),
+        };
+        let mut dimension_mismatch = MemoryStoreImage {
+            next_record_id: 3,
+            records: vec![
+                vector_record.clone(),
+                StoredRecord {
+                    record: MemoryRecord {
+                        id: 2,
+                        vector_indexed: true,
+                        ..record.clone()
+                    },
+                    vector: Some(vec![1.0]),
+                },
+            ],
+            ..base.clone()
+        };
+        assert_eq!(
+            MemoryStore::from_image(store_config.clone(), dimension_mismatch.clone(), instant(2))
+                .err(),
+            Some(MemoryError::EmbeddingDimensionMismatch {
+                expected: 2,
+                actual: 1
+            })
+        );
+        dimension_mismatch.records[1].record.id = 1;
+        assert_eq!(
+            MemoryStore::from_image(store_config.clone(), dimension_mismatch, instant(2)).err(),
+            Some(MemoryError::InvalidInput(
+                "snapshot contains duplicate record IDs"
+            ))
+        );
+
+        let canonical_key = canonical_cache_key(&key(json!({"a": 1}))).unwrap();
+        let image_with_expired_cache = MemoryStoreImage {
+            cache: vec![StoredCacheEntry {
+                canonical_key,
+                result: json!({"expired": true}),
+                expires_at: instant(1),
+            }],
+            ..base.clone()
+        };
+        let restored =
+            MemoryStore::from_image(store_config.clone(), image_with_expired_cache, instant(2))
+                .unwrap();
+        assert_eq!(restored.cache_len(), 0);
+
+        for (canonical_key, result, expected) in [
+            (
+                "not-json".to_owned(),
+                json!({}),
+                "snapshot cache key is not valid JSON",
+            ),
+            (
+                canonical_cache_key(&key(json!({"a": 1}))).unwrap(),
+                json!(null),
+                "result must be a JSON object",
+            ),
+        ] {
+            let image = MemoryStoreImage {
+                cache: vec![StoredCacheEntry {
+                    canonical_key,
+                    result,
+                    expires_at: instant(9),
+                }],
+                ..base.clone()
+            };
+            assert_eq!(
+                MemoryStore::from_image(store_config.clone(), image, instant(2)).err(),
+                Some(MemoryError::InvalidInput(expected))
+            );
+        }
+
+        let one_entry_config = MemoryStoreConfig {
+            max_cache_entries: 1,
+            ..store_config.clone()
+        };
+        let first_key = canonical_cache_key(&key(json!({"a": 1}))).unwrap();
+        let second_key = canonical_cache_key(&key(json!({"a": 2}))).unwrap();
+        let overfull = MemoryStoreImage {
+            cache: vec![
+                StoredCacheEntry {
+                    canonical_key: first_key,
+                    result: json!({}),
+                    expires_at: instant(9),
+                },
+                StoredCacheEntry {
+                    canonical_key: second_key,
+                    result: json!({}),
+                    expires_at: instant(9),
+                },
+            ],
+            ..base
+        };
+        assert_eq!(
+            MemoryStore::from_image(one_entry_config, overfull, instant(2)).err(),
+            Some(MemoryError::CapacityExceeded {
+                resource: "tool-call cache entries",
+                limit: 1
+            })
+        );
+
+        let one_record_config = MemoryStoreConfig {
+            max_records: 1,
+            ..config()
+        };
+        let per_agent_overfull = MemoryStoreImage {
+            next_record_id: 3,
+            records: vec![
+                StoredRecord {
+                    record: record.clone(),
+                    vector: None,
+                },
+                StoredRecord {
+                    record: MemoryRecord {
+                        id: 2,
+                        ..record.clone()
+                    },
+                    vector: None,
+                },
+            ],
+            ..MemoryStoreImage {
+                format_version: MemoryStoreImage::FORMAT_VERSION,
+                next_record_id: 3,
+                records: vec![],
+                cache: vec![],
+            }
+        };
+        assert_eq!(
+            MemoryStore::from_image(one_record_config, per_agent_overfull, instant(2)).err(),
+            Some(MemoryError::CapacityExceeded {
+                resource: "records per agent",
+                limit: 1,
+            })
+        );
+
+        for vector in [vec![], vec![f32::NAN], vec![1.0, 2.0, 3.0, 4.0, 5.0]] {
+            let image = MemoryStoreImage {
+                next_record_id: 2,
+                records: vec![StoredRecord {
+                    record: MemoryRecord {
+                        vector_indexed: true,
+                        ..record.clone()
+                    },
+                    vector: Some(vector),
+                }],
+                cache: vec![],
+                format_version: MemoryStoreImage::FORMAT_VERSION,
+            };
+            assert!(MemoryStore::from_image(store_config.clone(), image, instant(2)).is_err());
+        }
+
+        let duplicate_key = canonical_cache_key(&key(json!({"same": true}))).unwrap();
+        let duplicate_cache = MemoryStoreImage {
+            cache: vec![
+                StoredCacheEntry {
+                    canonical_key: duplicate_key.clone(),
+                    result: json!({}),
+                    expires_at: instant(9),
+                },
+                StoredCacheEntry {
+                    canonical_key: duplicate_key,
+                    result: json!({}),
+                    expires_at: instant(9),
+                },
+            ],
+            ..MemoryStoreImage {
+                format_version: MemoryStoreImage::FORMAT_VERSION,
+                next_record_id: 2,
+                records: vec![StoredRecord {
+                    record,
+                    vector: None,
+                }],
+                cache: vec![],
+            }
+        };
+        assert_eq!(
+            MemoryStore::from_image(store_config, duplicate_cache, instant(2)).err(),
+            Some(MemoryError::InvalidInput(
+                "snapshot contains duplicate cache keys"
+            ))
+        );
+    }
+
+    #[test]
+    fn public_memory_value_types_round_trip_through_the_persistence_contract() {
+        let record_input = RecordInput::new("agent", "content");
+        let record = MemoryRecord {
+            id: 1,
+            agent_id: "agent".to_owned(),
+            content: "content".to_owned(),
+            metadata: Map::new(),
+            created_at: instant(1),
+            vector_indexed: true,
+        };
+        let key = ToolCallCacheKey::new("agent", "tool", json!({"nested": [1, true]}));
+        let image = MemoryStoreImage {
+            format_version: MemoryStoreImage::FORMAT_VERSION,
+            next_record_id: 2,
+            records: vec![StoredRecord {
+                record: record.clone(),
+                vector: Some(vec![1.0, 0.0]),
+            }],
+            cache: vec![StoredCacheEntry {
+                canonical_key: canonical_cache_key(&key).unwrap(),
+                result: json!({"ok": true}),
+                expires_at: instant(2),
+            }],
+        };
+        for value in [
+            serde_json::to_value(&record_input).unwrap(),
+            serde_json::to_value(&record).unwrap(),
+            serde_json::to_value(&key).unwrap(),
+            serde_json::to_value(&image).unwrap(),
+        ] {
+            assert!(value.is_object());
+        }
+        assert_eq!(
+            serde_json::from_value::<RecordInput>(serde_json::to_value(record_input).unwrap())
+                .unwrap(),
+            RecordInput::new("agent", "content")
+        );
+        assert_eq!(
+            serde_json::from_value::<MemoryStoreImage>(serde_json::to_value(&image).unwrap())
+                .unwrap(),
+            image
+        );
+        let stats = HotTierStats {
+            record_hits: 1,
+            record_misses: 2,
+            tool_hits: 3,
+            tool_misses: 4,
+        };
+        assert_eq!(stats.clone(), stats);
+        assert!(format!("{stats:?}").contains("record_hits"));
+        assert!(format!("{:?}", MemoryError::RecordIdExhausted).contains("RecordIdExhausted"));
+    }
+
+    #[test]
+    fn public_value_contracts_preserve_fields_and_result_semantics() {
+        let store_config = hot_config(3, 4);
+        assert_eq!(store_config.clone(), store_config);
+        assert!(format!("{store_config:?}").contains("max_record_entries: 3"));
+
+        let input = RecordInput {
+            vector: Some(vec![0.25, 0.75]),
+            metadata: json!({"source": "test"}),
+            ..RecordInput::new("agent", "episode")
+        };
+        let encoded_input = serde_json::to_value(&input).unwrap();
+        assert_eq!(encoded_input["agent_id"], "agent");
+        assert_eq!(encoded_input["vector"], json!([0.25, 0.75]));
+        assert_eq!(
+            serde_json::from_value::<RecordInput>(encoded_input).unwrap(),
+            input
+        );
+
+        let record = MemoryRecord {
+            id: 7,
+            agent_id: "agent".to_owned(),
+            content: "episode".to_owned(),
+            metadata: metadata_object(&json!({"source": "test"})).unwrap(),
+            created_at: instant(11),
+            vector_indexed: true,
+        };
+        let encoded_record = serde_json::to_value(&record).unwrap();
+        assert_eq!(encoded_record["id"], 7);
+        assert_eq!(
+            serde_json::from_value::<MemoryRecord>(encoded_record).unwrap(),
+            record
+        );
+
+        let retrieved = RetrievedRecord {
+            record: record.clone(),
+            similarity: Some(0.75),
+        };
+        assert_eq!(retrieved.clone(), retrieved);
+        assert!(format!("{retrieved:?}").contains("similarity: Some(0.75)"));
+
+        let cache_key = ToolCallCacheKey::new("agent", "lookup", json!({"id": 7}));
+        let encoded_key = serde_json::to_value(&cache_key).unwrap();
+        assert_eq!(encoded_key["tool_name"], "lookup");
+        assert_eq!(
+            serde_json::from_value::<ToolCallCacheKey>(encoded_key).unwrap(),
+            cache_key
+        );
+
+        let write = CacheWrite {
+            expires_at: instant(20),
+            replaced: true,
+        };
+        assert_eq!(write.clone(), write);
+        assert!(format!("{write:?}").contains("replaced: true"));
+        let hit = CacheLookup::Hit {
+            result: json!({"ok": true}),
+            expires_at: instant(20),
+        };
+        assert_eq!(hit.clone(), hit);
+        assert_eq!(CacheLookup::Miss, CacheLookup::Miss);
+        assert!(format!("{hit:?}").contains("expires_at"));
+
+        let stored_record = StoredRecord {
+            record: record.clone(),
+            vector: Some(vec![0.25, 0.75]),
+        };
+        let stored_cache = StoredCacheEntry {
+            canonical_key: canonical_cache_key(&cache_key).unwrap(),
+            result: json!({"ok": true}),
+            expires_at: instant(20),
+        };
+        let encoded_stored_record = serde_json::to_value(&stored_record).unwrap();
+        assert!(encoded_stored_record.is_object());
+        assert_eq!(
+            serde_json::from_value::<StoredRecord>(encoded_stored_record).unwrap(),
+            stored_record
+        );
+        let encoded_stored_cache = serde_json::to_value(&stored_cache).unwrap();
+        assert!(encoded_stored_cache.is_object());
+        assert_eq!(
+            serde_json::from_value::<StoredCacheEntry>(encoded_stored_cache).unwrap(),
+            stored_cache
+        );
+
+        let mut store = MemoryStore::new(store_config).unwrap();
+        assert_eq!(store.config().max_records, config().max_records);
+        assert_eq!(store.next_record_id(), 1);
+        assert_eq!(store.ann_index_memory_usage("missing"), None);
+        let created = store.record_at(input, instant(11)).unwrap();
+        assert_eq!(store.next_record_id(), created.id + 1);
+    }
+
+    #[test]
+    fn ann_failure_is_derived_state_and_falls_back_to_exact_search() {
+        let mut store = MemoryStore::new(config()).unwrap();
+        let record = store
+            .record_at(input("agent", "indexed", Some(vec![1.0, 0.0])), instant(1))
+            .unwrap();
+        let options = IndexOptions {
+            dimensions: 1,
+            metric: MetricKind::Cos,
+            quantization: ScalarKind::F32,
+            connectivity: ANN_CONNECTIVITY,
+            expansion_add: ANN_EXPANSION_ADD,
+            expansion_search: ANN_EXPANSION_SEARCH,
+            multi: false,
+        };
+        let bad_index = Index::new(&options).unwrap();
+        bad_index.reserve(1).unwrap();
+        bad_index.add(record.id, &[1.0]).unwrap();
+        store
+            .ann_indexes
+            .insert("agent".to_owned(), AnnIndex { index: bad_index });
+
+        assert_eq!(store.retrieve_ann("agent", &[1.0, 0.0], 1).unwrap(), None);
+        assert!(!store.ann_index_active("agent"));
+        let exact = store.retrieve("agent", Some(&[1.0, 0.0]), 1).unwrap();
+        assert_eq!(exact[0].record.id, record.id);
+
+        store.rebuild_ann_index("absent");
+        store.agent_dimensions.insert("orphan".to_owned(), 2);
+        store.rebuild_ann_index("orphan");
+        assert!(!store.ann_index_active("orphan"));
+    }
+
+    #[test]
+    fn authoritative_expiry_wins_over_hot_tier_and_explicit_purge() {
+        let mut store = MemoryStore::new(hot_config(2, 2)).unwrap();
+        let first = key(json!({"id": 1}));
+        let second = key(json!({"id": 2}));
+        store
+            .cache_put_at(
+                first.clone(),
+                json!({"one": true}),
+                Duration::from_secs(2),
+                instant(1),
+            )
+            .unwrap();
+        store
+            .cache_put_at(
+                second.clone(),
+                json!({"two": true}),
+                Duration::from_secs(9),
+                instant(1),
+            )
+            .unwrap();
+        assert!(matches!(
+            store.cache_get_at(&first, instant(2)).unwrap(),
+            CacheLookup::Hit { .. }
+        ));
+        assert_eq!(
+            store.cache_get_at(&first, instant(3)).unwrap(),
+            CacheLookup::Miss
+        );
+        store.purge_expired_at(instant(10));
+        assert_eq!(store.cache_len(), 0);
+        let stats = store.hot_tier_stats().unwrap();
+        assert!(stats.tool_hits >= 1);
+        assert!(stats.tool_misses >= 1);
+        assert!(stats.hit_rate().unwrap() > 0.0);
+    }
+
     fn ann_test_vector(seed: u64) -> Vec<f32> {
         let mut state = seed ^ 0x9e37_79b9_7f4a_7c15;
         (0..4)

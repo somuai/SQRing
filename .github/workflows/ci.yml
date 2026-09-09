@@ -142,6 +142,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: rustup component add llvm-tools-preview
       - run: cargo install cargo-llvm-cov --version 0.8.7 --locked
+      - run: cargo llvm-cov clean --workspace
       - run: cargo llvm-cov --package sqring-memory --lib --summary-only --fail-under-lines 90
 
   goal6-kqueue:

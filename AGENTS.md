@@ -43,6 +43,7 @@ sqring/
 ```
 
 ## Cross-cutting testing bar (applies to every Goal)
+- Final verification for every Goal must rerun and report every existing CI quality gate, not only the active Goal's new checks.
 - Unit + property-based tests (`proptest`) for any new data structure.
 - Chaos/fault-injection for anything concurrent or crash-relevant — kill a thread/process mid-operation, ≥50–100 repeated runs, zero tolerance for flakiness.
 - Fuzzing for anything parsing external input (MCP JSON-RPC messages, gateway upstream responses).

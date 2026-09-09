@@ -184,7 +184,13 @@ fn stdio_and_streamable_http_conform_on_initialize_and_tools_list() {
     let tools = block_on(http_post(&server.addr, TOOLS_LIST, Some(&first_session_id))).unwrap();
     assert_eq!(tools.status, 200);
     let http_tools: Value = serde_json::from_slice(&tools.body).unwrap();
-    assert_eq!(stdio[1]["result"]["tools"], http_tools["result"]["tools"]);
+    let redis_tools = stdio[1]["result"]["tools"].as_array().unwrap();
+    let all_tools = http_tools["result"]["tools"].as_array().unwrap();
+    assert_eq!(&all_tools[..redis_tools.len()], redis_tools);
+    assert_eq!(
+        &all_tools[redis_tools.len()..],
+        sqring_gateway::memory_tools()
+    );
 
     let batch_initialize = block_on(http_post(&server.addr, INITIALIZE_BATCH, None)).unwrap();
     assert_eq!(batch_initialize.status, 200);
@@ -199,6 +205,106 @@ fn stdio_and_streamable_http_conform_on_initialize_and_tools_list() {
     ))
     .unwrap();
     assert_eq!(response_only.status, 202);
+}
+
+#[test]
+fn standalone_http_native_memory_survives_connections_and_sessions() {
+    use serde_json::json;
+    let _guard = integration_test_lock();
+    let server = start_http_server();
+    let initialize = block_on(http_post(&server.addr, INITIALIZE_HTTP, None)).unwrap();
+    let first = session_id(&initialize);
+    let second = session_id(&block_on(http_post(&server.addr, INITIALIZE_HTTP, None)).unwrap());
+    let call = |session: &str, name: &str, arguments: Value| {
+        let request = json!({"jsonrpc":"2.0", "id":42, "method":"tools/call",
+            "params":{"name":name, "arguments":arguments}});
+        let response =
+            block_on(http_post(&server.addr, &request.to_string(), Some(session))).unwrap();
+        assert_eq!(response.status, 200);
+        let value: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(value["id"], 42);
+        value["result"].clone()
+    };
+    let record = call(
+        &first,
+        "memory_record",
+        json!({"agent_id":"routing-verification",
+        "content":"standalone HTTP probe", "vector":[1.0,0.0]}),
+    );
+    println!("HTTP_NATIVE_RECORD {record}");
+    assert_eq!(record["structuredContent"]["vector_indexed"], true);
+    let id = record["structuredContent"]["id"].as_u64().unwrap();
+    let retrieved = call(
+        &second,
+        "memory_retrieve",
+        json!({"agent_id":"routing-verification",
+        "query_vector":[1.0,0.0], "limit":1}),
+    );
+    assert_eq!(retrieved["structuredContent"]["records"][0]["id"], id);
+    assert_eq!(
+        retrieved["structuredContent"]["records"][0]["similarity"],
+        1.0
+    );
+    let other = call(&second, "memory_retrieve", json!({"agent_id":"other"}));
+    assert_eq!(other["structuredContent"]["records"], json!([]));
+    for arguments in [
+        json!({}),
+        json!({"agent_id":"a","content":"b","vector":null}),
+        json!({"agent_id":"a","content":"b","vector":["bad"]}),
+        json!({"agent_id":"routing-verification","content":"bad","vector":[1.0]}),
+    ] {
+        assert_eq!(call(&first, "memory_record", arguments)["isError"], true);
+    }
+    assert_eq!(
+        call(&first, "redis_get", json!({}))["content"][0]["text"],
+        "Missing key"
+    );
+    assert_eq!(
+        call(&first, "not_a_tool", json!({}))["content"][0]["text"],
+        "Unknown tool: not_a_tool"
+    );
+    let key = json!({"agent_id":"routing-verification","tool_name":"test","arguments":{"a":1}});
+    let mut put = key.clone();
+    put["result"] = json!({"answer":17});
+    put["ttl_ms"] = json!(60_000);
+    assert_eq!(
+        call(&first, "memory_tool_call_cache_put", put)["structuredContent"]["replaced"],
+        false
+    );
+    assert_eq!(
+        call(&second, "memory_tool_call_cache_get", key.clone())["structuredContent"]["result"],
+        json!({"answer":17})
+    );
+    assert_eq!(
+        call(&second, "memory_tool_call_cache_delete", key.clone())["structuredContent"]["deleted"],
+        true
+    );
+    assert_eq!(
+        call(&first, "memory_tool_call_cache_get", key)["structuredContent"]["hit"],
+        false
+    );
+    assert_eq!(
+        call(
+            &first,
+            "memory_record_delete",
+            json!({"agent_id":"routing-verification","record_id":id})
+        )["structuredContent"]["deleted"],
+        true
+    );
+
+    // Notifications execute mutations but contribute no response to a batch.
+    let batch = json!([
+        {"jsonrpc":"2.0","method":"tools/call","params":{"name":"memory_record","arguments":{"agent_id":"batch","content":"notification"}}},
+        {"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"memory_retrieve","arguments":{"agent_id":"batch"}}}
+    ]);
+    let response = block_on(http_post(&server.addr, &batch.to_string(), Some(&first))).unwrap();
+    let replies: Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(replies.as_array().unwrap().len(), 1);
+    assert_eq!(replies[0]["id"], 99);
+    assert_eq!(
+        replies[0]["result"]["structuredContent"]["records"][0]["content"],
+        "notification"
+    );
 }
 
 #[test]

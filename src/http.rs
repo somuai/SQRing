@@ -1,4 +1,5 @@
 use crate::mcp;
+use crate::native_memory;
 use crate::production::{ConnectionPermit, HttpControl};
 use http::{header, request::Parts, Method, StatusCode};
 use monoio::{
@@ -15,11 +16,14 @@ use monoio_http::{
 };
 use rmcp::model::ProtocolVersion;
 use serde_json::{json, Value};
+use sqring_memory::{HotTierConfig, MemoryStoreConfig};
+use sqring_shard::ShardedMemory;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     io,
     net::SocketAddr,
+    num::NonZeroUsize,
     rc::Rc,
     time::Instant,
 };
@@ -37,15 +41,19 @@ type HttpResponse = Response<Payload<Vec<u8>>>;
 
 #[derive(Clone)]
 struct ServerState {
+    memory: ShardedMemory,
+    native_tools: Rc<Vec<Value>>,
     sessions: Rc<RefCell<HashMap<String, String>>>,
     allowed_origins: Rc<HashSet<String>>,
     active_sse_streams: Rc<Cell<usize>>,
 }
 
 impl ServerState {
-    fn new(local_addr: SocketAddr) -> Self {
+    fn new(local_addr: SocketAddr, memory: ShardedMemory) -> Self {
         let port = local_addr.port();
         Self {
+            memory,
+            native_tools: Rc::new(sqring_gateway::memory_tools()),
             sessions: Rc::new(RefCell::new(HashMap::new())),
             allowed_origins: Rc::new(HashSet::from([
                 format!("http://127.0.0.1:{port}"),
@@ -116,9 +124,10 @@ enum BodyReadError {
 /// another address explicitly, but the Origin policy remains local to this
 /// goal's unauthenticated transport.
 pub async fn serve(listen_addr: &str) -> io::Result<()> {
+    let memory = standalone_memory()?;
     let listener = TcpListener::bind(listen_addr)?;
     let local_addr = listener.local_addr()?;
-    let state = ServerState::new(local_addr);
+    let state = ServerState::new(local_addr, memory);
     eprintln!("SQRing Streamable HTTP listening on http://{local_addr}{MCP_ENDPOINT}");
 
     loop {
@@ -133,6 +142,24 @@ pub async fn serve(listen_addr: &str) -> io::Result<()> {
     }
 }
 
+fn standalone_memory() -> io::Result<ShardedMemory> {
+    ShardedMemory::for_available_cores(
+        NonZeroUsize::new(1024).expect("positive queue capacity"),
+        MemoryStoreConfig {
+            max_records: 10_000,
+            max_cache_entries: 10_000,
+            max_vector_dimensions: 4096,
+            max_retrieve_limit: 1000,
+            hot_tier: Some(HotTierConfig {
+                max_record_entries: 1024,
+                max_tool_entries: 1024,
+                time_to_live: Duration::from_secs(300),
+            }),
+        },
+    )
+    .map_err(io::Error::other)
+}
+
 /// Production server with bounded connection/request admission, health,
 /// metrics, and a graceful stop signal. Closing or sending on `shutdown`
 /// stops acceptance; accepted request tasks retain their RAII permits until
@@ -142,11 +169,12 @@ pub async fn serve_controlled(
     backlog: i32,
     control: HttpControl,
     shutdown: flume::Receiver<()>,
+    memory: ShardedMemory,
 ) -> io::Result<()> {
     let listener =
         TcpListener::bind_with_config(listen_addr, &ListenerOpts::new().backlog(backlog))?;
     let local_addr = listener.local_addr()?;
-    let state = ServerState::new(local_addr);
+    let state = ServerState::new(local_addr, memory);
     eprintln!("SQRing production HTTP listening on http://{local_addr}{MCP_ENDPOINT}");
 
     loop {
@@ -406,7 +434,7 @@ async fn handle_post(parts: Parts, payload: Payload, state: &ServerState) -> Htt
             );
         };
 
-        let mut response = match dispatch_json_rpc(message, &protocol_version).await {
+        let mut response = match dispatch_json_rpc(message, &protocol_version, state).await {
             (DispatchResult::Json, response) => json_response(response),
             (DispatchResult::Accepted, _) => {
                 return json_rpc_error_response(StatusCode::BAD_REQUEST, "Initialize needs an id")
@@ -427,7 +455,7 @@ async fn handle_post(parts: Parts, payload: Payload, state: &ServerState) -> Htt
         Err(status) => return plain_response(status, None),
     };
 
-    match dispatch_json_rpc(message, &protocol_version).await {
+    match dispatch_json_rpc(message, &protocol_version, state).await {
         (DispatchResult::Accepted, _) => plain_response(StatusCode::ACCEPTED, None),
         (DispatchResult::Json, response) => json_response(response),
     }
@@ -620,12 +648,18 @@ pub(crate) fn parse_json_rpc(body: &[u8]) -> Result<Value, &'static str> {
     }
 }
 
-async fn dispatch_json_rpc(message: Value, protocol_version: &str) -> (DispatchResult, Value) {
+async fn dispatch_json_rpc(
+    message: Value,
+    protocol_version: &str,
+    state: &ServerState,
+) -> (DispatchResult, Value) {
     match message {
         Value::Array(messages) => {
             let mut responses = Vec::new();
             for message in messages {
-                if let Some(response) = dispatch_single_json_rpc(message, protocol_version).await {
+                if let Some(response) =
+                    dispatch_single_json_rpc(message, protocol_version, state).await
+                {
                     responses.push(response);
                 }
             }
@@ -635,20 +669,46 @@ async fn dispatch_json_rpc(message: Value, protocol_version: &str) -> (DispatchR
                 (DispatchResult::Json, Value::Array(responses))
             }
         }
-        message => match dispatch_single_json_rpc(message, protocol_version).await {
+        message => match dispatch_single_json_rpc(message, protocol_version, state).await {
             Some(response) => (DispatchResult::Json, response),
             None => (DispatchResult::Accepted, Value::Null),
         },
     }
 }
 
-async fn dispatch_single_json_rpc(message: Value, protocol_version: &str) -> Option<Value> {
+async fn dispatch_single_json_rpc(
+    message: Value,
+    protocol_version: &str,
+    state: &ServerState,
+) -> Option<Value> {
     if is_json_rpc_response(&message) {
         return None;
     }
     let is_notification = message.get("id").is_none();
+    if message.get("method").and_then(Value::as_str) == Some("tools/call") {
+        if let Some(name) = message.pointer("/params/name").and_then(Value::as_str) {
+            if native_memory::is_native_tool(name) {
+                let arguments = message
+                    .pointer("/params/arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let result = native_memory::execute(&state.memory, name, &arguments).await;
+                return (!is_notification)
+                    .then(|| json!({"jsonrpc":"2.0", "id":message["id"], "result":result}));
+            }
+        }
+    }
     let serialized = serde_json::to_string(&message).expect("JSON values serialize");
-    let response = mcp::handle_request_with_protocol(&serialized, protocol_version).await;
+    let mut response = mcp::handle_request_with_protocol(&serialized, protocol_version).await;
+    if message.get("method").and_then(Value::as_str) == Some("tools/list") {
+        if let Some(tools) = response
+            .as_mut()
+            .and_then(|response| response.pointer_mut("/result/tools"))
+            .and_then(Value::as_array_mut)
+        {
+            tools.extend(state.native_tools.iter().cloned());
+        }
+    }
     if is_notification {
         return None;
     }
@@ -847,7 +907,10 @@ mod tests {
 
     #[monoio::test_all(enable_timer = true)]
     async fn idle_sse_stream_releases_its_server_lease_after_the_bounded_lifetime() {
-        let state = ServerState::new("127.0.0.1:3000".parse().unwrap());
+        let state = ServerState::new(
+            "127.0.0.1:3000".parse().unwrap(),
+            standalone_memory().unwrap(),
+        );
         let _response = sse_response(&state);
         assert_eq!(state.active_sse_stream_count(), 1);
 
@@ -894,6 +957,7 @@ mod tests {
         );
         let (shutdown_tx, shutdown_rx) = flume::bounded(1);
         let (server_done_tx, server_done_rx) = std::sync::mpsc::sync_channel(1);
+        let server_shards = shards.clone();
         let server = thread::spawn(move || {
             let mut runtime = monoio::RuntimeBuilder::<monoio::FusionDriver>::new()
                 .build()
@@ -903,6 +967,7 @@ mod tests {
                 8,
                 control,
                 shutdown_rx,
+                server_shards,
             ));
             let _ = server_done_tx.send(result);
         });

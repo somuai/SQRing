@@ -1,6 +1,7 @@
 mod bench;
 mod http;
 mod mcp;
+mod native_memory;
 mod production;
 mod resp;
 
@@ -225,9 +226,18 @@ async fn run_configured(config: production::DeploymentConfig) -> Result<(), Stri
         let _ = shutdown_tx.send_async(()).await;
     });
 
-    http::serve_controlled(&config.listen, config.listen_backlog, control, shutdown_rx)
-        .await
-        .map_err(|error| error.to_string())?;
+    http::serve_controlled(
+        &config.listen,
+        config.listen_backlog,
+        control,
+        shutdown_rx,
+        shards
+            .as_ref()
+            .expect("startup constructed native shards")
+            .clone(),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
 
     let deadline = Instant::now() + Duration::from_secs(config.shutdown.grace_seconds);
     while admission.counts() != (0, 0) && Instant::now() < deadline {

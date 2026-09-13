@@ -1466,6 +1466,7 @@ fn spawn_stdio_reader(
             }
         }
         for (_, sender) in pending.lock().unwrap().drain() {
+            active_requests.fetch_sub(1, Ordering::SeqCst);
             let _ = sender.send(Err("upstream closed".into()));
         }
     });
@@ -2572,6 +2573,31 @@ mod tests {
 
         let error = read_bounded_body(&mut std::io::Cursor::new(oversized)).unwrap_err();
         assert!(matches!(error, GatewayError::MalformedUpstream(_)));
+    }
+
+    #[test]
+    fn malformed_or_closed_stdio_releases_pending_and_active_counts() {
+        for output in [
+            "",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"method\":\"notice\",\"result\":{}}'",
+        ] {
+            for id in 0..100 {
+                let upstream = StdioUpstream::spawn(
+                    "sh",
+                    &[
+                        "-c".into(),
+                        format!("IFS= read -r line; {output}; exit 0").replace("; ;", ";"),
+                    ],
+                    Duration::from_secs(2),
+                )
+                .unwrap();
+                let result =
+                    block_on(upstream.exchange(json!({"jsonrpc":"2.0","id":id,"method":"silent"})));
+                assert!(matches!(result, Err(GatewayError::UpstreamClosed)));
+                assert_eq!(upstream.pending_len(), 0);
+                assert_eq!(upstream.inner.active_requests.load(Ordering::SeqCst), 0);
+            }
+        }
     }
 
     #[test]

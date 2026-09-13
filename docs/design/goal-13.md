@@ -231,7 +231,7 @@ asserted by this evidence plan.
 
 ## Local verification record — 2026-09-13
 
-The final focused gateway run passed 28 unit/property tests, four existing
+The final gateway suite includes 29 unit/property tests, four existing
 independently-built Everything-server regressions, and nine public security
 tests. The public tests include 100/100 predeclared conflicting-discovery
 trials and 100/100 in-flight rug-pull trials, with zero retries. A separate
@@ -258,3 +258,13 @@ CI-scope rerun above supplies that evidence without changing thresholds or
 exclusions. Two initial unit assertions expected raw audit result bodies
 from the superseded contract; they failed and were changed to assert the
 revised status-only contract. No concurrency retries or tolerances were added.
+
+Final review of implementation commit `aa42b409` found that reader EOF or
+malformed-input shutdown removed pending slots without decrementing their
+active-request count. The reader now decrements once for each slot it owns
+while draining, before notifying the caller. The cancellation guard cannot
+double-decrement a slot already removed by the reader. The new subprocess
+regression passed 100 EOF and 100 malformed-envelope trials with zero retries,
+asserting both pending-map length and active count return to zero. This was
+an actual cleanup defect, not merely missing coverage; `aa42b409` is not the
+final acceptance commit. Full local verification is repeated after the fix.

@@ -2170,6 +2170,7 @@ dependencies = [
  "proptest",
  "reqwest",
  "serde_json",
+ "sha2",
  "sqring-memory",
  "sqring-shard",
  "thiserror 2.0.20",

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "source": {
+    "workflow_run": "https://github.com/somuai/SQRing/actions/runs/34812647721",
+    "commit": "7521ecb46f5de63bab52e19054458fe0a0f4ea61",
+    "recorded_at": "2026-09-14T06:15:12+00:00",
+    "artifact_summary_sha256": "61435dbe0653479e6d02ff817c21435e3f3aaee02b673e5007c858f20822e61f"
+  },
+  "environment": {
+    "kernel": "Linux 6.17.0-1022-azure #22-Ubuntu SMP Mon Jul 27 17:24:03 UTC 2026 GNU/Linux",
+    "cpu_model": "AMD EPYC 9V74 80-Core Processor",
+    "logical_cpus": 2,
+    "virtualization": "microsoft",
+    "transparent_hugepages_during": "always madvise [never]",
+    "server_cpu": "0",
+    "client_cpu": "1"
+  },
+  "protocol": {
+    "ratio": "1:15 SET:GET",
+    "clients_per_thread": 20,
+    "threads": 4,
+    "data_size_bytes": 256,
+    "requests_per_client": 100000,
+    "operations_per_trial": 8000000,
+    "trials_per_backend": 3
+  },
+  "validation": {
+    "operations_per_trial": 8000000,
+    "set_operations_per_trial": 500000,
+    "get_operations_per_trial": 7500000,
+    "connection_errors_all_trials": 0,
+    "interrupted_trials": 0,
+    "raw_artifact_checksums_verified": true
+  },
+  "runs": [
+    {"backend":"redis","run":1,"throughput_ops_per_second":53009.30,"p50_latency_ms":0.351,"p99_latency_ms":7.295,"p99_9_latency_ms":9.535},
+    {"backend":"redis","run":2,"throughput_ops_per_second":53158.87,"p50_latency_ms":0.351,"p99_latency_ms":6.879,"p99_9_latency_ms":10.367},
+    {"backend":"redis","run":3,"throughput_ops_per_second":53386.58,"p50_latency_ms":0.351,"p99_latency_ms":6.591,"p99_9_latency_ms":9.343},
+    {"backend":"dragonfly","run":1,"throughput_ops_per_second":51885.90,"p50_latency_ms":0.367,"p99_latency_ms":6.655,"p99_9_latency_ms":9.407},
+    {"backend":"dragonfly","run":2,"throughput_ops_per_second":52076.89,"p50_latency_ms":0.367,"p99_latency_ms":6.655,"p99_9_latency_ms":9.407},
+    {"backend":"dragonfly","run":3,"throughput_ops_per_second":52517.03,"p50_latency_ms":0.359,"p99_latency_ms":6.623,"p99_9_latency_ms":9.215}
+  ],
+  "variance": [
+    {"backend":"redis","maximum_relative_spread_percent":10.96007706304186,"high_variance":true},
+    {"backend":"dragonfly","maximum_relative_spread_percent":2.2284122562674114,"high_variance":false}
+  ]
+}

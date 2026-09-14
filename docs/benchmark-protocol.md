@@ -89,14 +89,35 @@ to CPU 1; all four memtier threads therefore share one client CPU and may be
 load-generator-bound. Its output must still be labeled virtualized because CPU
 pinning and host networking do not turn a hosted runner into bare metal.
 
-**Measurement status:** no memtier numbers are recorded yet. The current host
-is macOS/ARM64 using Docker Desktop, Docker was unavailable during preparation,
-only 1.1 GiB was initially free, and the external T7 Shield was not mounted.
-Docker Desktop cannot satisfy the Linux host-network, host-THP, and meaningful
-CPU-isolation requirements. Running there and presenting the output as the
-requested reference result would be misleading. The workflow or a dedicated
-Linux host must execute the six fixed trials before this section gains a
-results table.
+**Measured 2026-09-14 on the virtualized fallback:** the fixed workflow
+[run 34812647721](https://github.com/somuai/SQRing/actions/runs/34812647721)
+completed all six trials at commit `7521ecb`. Every trial completed exactly
+8,000,000 operations (500,000 SET and 7,500,000 GET), with zero connection
+errors and no interruption. The downloaded artifact's complete SHA-256 manifest
+verified successfully; the compact committed evidence is
+[`memtier-2026-09-14.json`](../crates/sqring-bench/results/memtier-2026-09-14.json).
+
+| Backend | Trial | Throughput (ops/s) | p50 (ms) | p99 (ms) | p99.9 (ms) |
+|---|---:|---:|---:|---:|---:|
+| Redis 8.8.2 | 1 | 53,009.30 | 0.351 | 7.295 | 9.535 |
+| Redis 8.8.2 | 2 | 53,158.87 | 0.351 | 6.879 | 10.367 |
+| Redis 8.8.2 | 3 | 53,386.58 | 0.351 | 6.591 | 9.343 |
+| Dragonfly 1.40.0 | 1 | 51,885.90 | 0.367 | 6.655 | 9.407 |
+| Dragonfly 1.40.0 | 2 | 52,076.89 | 0.367 | 6.655 | 9.407 |
+| Dragonfly 1.40.0 | 3 | 52,517.03 | 0.359 | 6.623 | 9.215 |
+
+Redis is marked **high variance**: its maximum relative spread was 10.960%
+(p99.9), just above the predeclared 10% threshold; throughput spread was
+0.712%. Dragonfly was not marked high variance: its maximum spread was 2.228%
+(p50), with 1.216% throughput spread.
+
+These are not bare-metal results. The GitHub-hosted runner was a Microsoft
+virtual machine exposing two logical CPUs of an AMD EPYC 9V74. Server and load
+generator were pinned to CPUs 0 and 1 respectively, THP was disabled during the
+run, and all four memtier threads shared the single client CPU. The roughly
+52--53k ops/s values may therefore reflect a load-generator bottleneck and must
+not be used as stable server-capacity claims. A dedicated Linux bare-metal run
+of the same immutable protocol is required for that purpose.
 
 Primary methodology references:
 [memtier_benchmark documentation](https://github.com/redis/memtier_benchmark)

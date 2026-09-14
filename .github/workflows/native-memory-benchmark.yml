@@ -1,0 +1,44 @@
+name: Native memory characterization
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - codex/setup-goal-sequence
+    paths:
+      - .github/workflows/native-memory-benchmark.yml
+
+permissions:
+  contents: read
+
+jobs:
+  native-memory:
+    name: Six native and gateway rows, three trials each
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install independently built Everything server fixture
+        working-directory: tests/fixtures/mcp-everything
+        run: npm ci --ignore-scripts
+      - name: Build fixed release benchmark
+        run: cargo build --locked --release -p sqring-bench --bin native-memory-benchmark
+      - name: Run three consecutive trials per row
+        run: |
+          target/release/native-memory-benchmark \
+            native-memory-results.json
+      - name: Show completed summary
+        if: always()
+        run: |
+          if test -f native-memory-results.json; then
+            jq '{status,completed_rows,expected_rows,commit,harness_sha256,host,variance}' \
+              native-memory-results.json
+          fi
+      - name: Upload checkpoint or completed evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-memory-characterization
+          path: native-memory-results.json
+          if-no-files-found: error

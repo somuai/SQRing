@@ -129,7 +129,11 @@ steady-state query cost, not query-vector generation. The gateway row uses a
 discarding audit sink to isolate request processing from the operator-selected
 audit destination, while preserving the gateway's synchronous audit call.
 The benchmark records the OS, architecture, kernel, CPU model, Rust version,
-commit, and protocol in its JSON artifact.
+io_uring capability result, immutable process-start commit, harness SHA-256,
+and protocol in its JSON artifact. The full fixed suite runs in the dedicated
+Linux workflow; a macOS fallback trial was rejected before completion because
+it would characterize a different runtime and its vector-plus-WAL phase was
+not representative of the production Linux path.
 
 These rows are absolute SQRing operation costs. They are not directly
 comparable to Redis/Dragonfly throughput because the operations, durability,

@@ -53,6 +53,7 @@ struct Host {
     cpu_model: String,
     logical_cpus: usize,
     rustc: String,
+    runtime_capability: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -595,6 +596,18 @@ fn host() -> Host {
         },
         logical_cpus: std::thread::available_parallelism().map_or(1, usize::from),
         rustc: command_output("rustc", &["--version"]),
+        runtime_capability: runtime_capability(),
+    }
+}
+
+fn runtime_capability() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        format!("{:?}", monoio::utils::uring_capability())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "LegacyDriver (non-Linux fallback)".to_owned()
     }
 }
 

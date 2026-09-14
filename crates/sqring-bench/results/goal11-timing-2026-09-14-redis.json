@@ -1,0 +1,104 @@
+{
+  "schema_version": 2,
+  "commit": "ad83450b8689f3c663ea697d78b34474851726c4",
+  "harness_sha256": "c7e67a4770a1b669dd040ef0a91b27767243c95c01335f83b0ed3350664d8073",
+  "hardware": {
+    "operating_system": "linux",
+    "architecture": "aarch64",
+    "kernel": "Linux 6.10.14-linuxkit",
+    "cpu_model": "unavailable",
+    "logical_cpus": 2,
+    "memory_kib": 8025148,
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)"
+  },
+  "protocol": {
+    "input_timing": "identical key and payload construction inside every SET timer",
+    "concurrent_connections": 1000,
+    "concurrent_warmup_per_connection": 10,
+    "concurrent_operations_per_connection": 100,
+    "pipeline_depth_per_connection": 1,
+    "percentile_definition": "nearest-rank over integer nanoseconds",
+    "normal_samples": 100000,
+    "normal_warmup": 1000,
+    "expensive_samples": 10000,
+    "expensive_warmup": 100,
+    "resp_key_bytes": 32,
+    "resp_value_bytes": 128,
+    "agents": 32,
+    "semantic_vector_dimensions": 128,
+    "semantic_records_per_agent": 1024,
+    "persistence_records_per_agent": 256,
+    "counterbalanced_resp_batches": true
+  },
+  "backend": {
+    "name": "redis",
+    "address": "sqring-methodology-redis-20260913:6379",
+    "version": "# Server\r\nredis_version:8.8.2\r\nredis_git_sha1:00000000\r\nredis_git_dirty:1\r\nredis_build_id:6f5ee18e356a404e\r\nredis_mode:standalone\r\nos:Linux 6.10.14-linuxkit aarch64\r\narch_bits:64\r\nmonotonic_clock:ARM CNTVCT @ 24 ticks/us\r\nmultiplexing_api:epoll\r\natomicvar_api:c11-builtin\r\ngcc_version:15.2.0\r\nprocess_id:1\r\nprocess_supervised:no\r\nrun_id:f7e58b4da3a9d593694c2cd6b18b93f7c91f19d0\r\ntcp_port:6379\r\nserver_time_usec:1789332331750638\r\nuptime_in_seconds:24\r\nuptime_in_days:0\r\nhz:10\r\nconfigured_hz:10\r\nlru_clock:10947435\r\nexecutable:/data/redis-server\r\nconfig_file:\r\nio_threads_active:0\r\nlistener0:name=tcp,bind=*,bind=-::*,port=6379",
+    "image": "redis:8.8.2-alpine3.23",
+    "image_id": "sha256:96cb544fa0af5aa898d160cffb7dae70c3df117190fc123831c64712cda425ff",
+    "cpu_limit": "2",
+    "memory_limit": "1g"
+  },
+  "rows": [
+    {
+      "operation": "RESP2 SET (32-byte key, 128-byte value)",
+      "implementation": "SQRing RespClient / forced Monoio IoUringDriver",
+      "summary": {
+        "samples": 100000,
+        "mean_ns": 38520.12682,
+        "p50_ns": 37625,
+        "p95_ns": 46333,
+        "p99_ns": 66542,
+        "p99_9_ns": 179750,
+        "max_ns": 1858958,
+        "elapsed_ns": 3859594545,
+        "operations_per_second": 25909.4572847159
+      }
+    },
+    {
+      "operation": "RESP2 SET (32-byte key, 128-byte value)",
+      "implementation": "redis crate / Tokio epoll",
+      "summary": {
+        "samples": 100000,
+        "mean_ns": 38717.90345,
+        "p50_ns": 38458,
+        "p95_ns": 46125,
+        "p99_ns": 61416,
+        "p99_9_ns": 145584,
+        "max_ns": 1072000,
+        "elapsed_ns": 3879315503,
+        "operations_per_second": 25777.74350208607
+      }
+    },
+    {
+      "operation": "RESP2 SET high-concurrency/batched (N=1000, pipeline depth=1)",
+      "implementation": "SQRing RespClient / forced Monoio IoUringDriver",
+      "summary": {
+        "samples": 100000,
+        "mean_ns": 5156147.13124,
+        "p50_ns": 4964834,
+        "p95_ns": 6311875,
+        "p99_ns": 7336083,
+        "p99_9_ns": 11223584,
+        "max_ns": 11258292,
+        "elapsed_ns": 517605792,
+        "operations_per_second": 193197.21986418575
+      }
+    },
+    {
+      "operation": "RESP2 SET high-concurrency/batched (N=1000, pipeline depth=1)",
+      "implementation": "redis crate / Tokio epoll",
+      "summary": {
+        "samples": 100000,
+        "mean_ns": 4150759.34646,
+        "p50_ns": 3868750,
+        "p95_ns": 5735584,
+        "p99_ns": 6157042,
+        "p99_9_ns": 6561125,
+        "max_ns": 6927166,
+        "elapsed_ns": 419290666,
+        "operations_per_second": 238498.0351554022
+      }
+    }
+  ]
+}

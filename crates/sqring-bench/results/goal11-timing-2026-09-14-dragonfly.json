@@ -1,0 +1,104 @@
+{
+  "schema_version": 2,
+  "commit": "ad83450b8689f3c663ea697d78b34474851726c4",
+  "harness_sha256": "c7e67a4770a1b669dd040ef0a91b27767243c95c01335f83b0ed3350664d8073",
+  "hardware": {
+    "operating_system": "linux",
+    "architecture": "aarch64",
+    "kernel": "Linux 6.10.14-linuxkit",
+    "cpu_model": "unavailable",
+    "logical_cpus": 2,
+    "memory_kib": 8025148,
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)"
+  },
+  "protocol": {
+    "input_timing": "identical key and payload construction inside every SET timer",
+    "concurrent_connections": 1000,
+    "concurrent_warmup_per_connection": 10,
+    "concurrent_operations_per_connection": 100,
+    "pipeline_depth_per_connection": 1,
+    "percentile_definition": "nearest-rank over integer nanoseconds",
+    "normal_samples": 100000,
+    "normal_warmup": 1000,
+    "expensive_samples": 10000,
+    "expensive_warmup": 100,
+    "resp_key_bytes": 32,
+    "resp_value_bytes": 128,
+    "agents": 32,
+    "semantic_vector_dimensions": 128,
+    "semantic_records_per_agent": 1024,
+    "persistence_records_per_agent": 256,
+    "counterbalanced_resp_batches": true
+  },
+  "backend": {
+    "name": "dragonfly",
+    "address": "sqring-methodology-dragonfly-20260913:6379",
+    "version": "# Server\r\nredis_version:7.4.0\r\ndragonfly_version:df-v1.40.0\r\nredis_mode:standalone\r\narch_bits:64\r\nprocess_id:7\r\nos:Linux 6.10.14-linuxkit aarch64\r\nthread_count:2\r\nmultiplexing_api:epoll\r\ntcp_port:6379\r\nuptime_in_seconds:27\r\nuptime_in_days:0\r\nhz:100\r\nexecutable:dragonfly\r\nconfig_file:",
+    "image": "ghcr.io/dragonflydb/dragonfly:v1.40.0",
+    "image_id": "sha256:18228a84e2305d60de390f972f9622ec252120834b22c12b9e5025144b0b37fe",
+    "cpu_limit": "2",
+    "memory_limit": "1g"
+  },
+  "rows": [
+    {
+      "operation": "RESP2 SET (32-byte key, 128-byte value)",
+      "implementation": "SQRing RespClient / forced Monoio IoUringDriver",
+      "summary": {
+        "samples": 100000,
+        "mean_ns": 53333.56326,
+        "p50_ns": 46000,
+        "p95_ns": 75292,
+        "p99_ns": 100250,
+        "p99_9_ns": 223292,
+        "max_ns": 1846416,
+        "elapsed_ns": 5339730169,
+        "operations_per_second": 18727.538065603705
+      }
+    },
+    {
+      "operation": "RESP2 SET (32-byte key, 128-byte value)",
+      "implementation": "redis crate / Tokio epoll",
+      "summary": {
+        "samples": 100000,
+        "mean_ns": 56431.03554,
+        "p50_ns": 56208,
+        "p95_ns": 76792,
+        "p99_ns": 114333,
+        "p99_9_ns": 433083,
+        "max_ns": 9178209,
+        "elapsed_ns": 5651379878,
+        "operations_per_second": 17694.793512162483
+      }
+    },
+    {
+      "operation": "RESP2 SET high-concurrency/batched (N=1000, pipeline depth=1)",
+      "implementation": "SQRing RespClient / forced Monoio IoUringDriver",
+      "summary": {
+        "samples": 100000,
+        "mean_ns": 5461543.38684,
+        "p50_ns": 5438750,
+        "p95_ns": 6017417,
+        "p99_ns": 6168625,
+        "p99_9_ns": 6319459,
+        "max_ns": 6343666,
+        "elapsed_ns": 547929167,
+        "operations_per_second": 182505.34197242322
+      }
+    },
+    {
+      "operation": "RESP2 SET high-concurrency/batched (N=1000, pipeline depth=1)",
+      "implementation": "redis crate / Tokio epoll",
+      "summary": {
+        "samples": 100000,
+        "mean_ns": 5586569.0664,
+        "p50_ns": 5539084,
+        "p95_ns": 7280750,
+        "p99_ns": 7945625,
+        "p99_9_ns": 9102417,
+        "max_ns": 10029792,
+        "elapsed_ns": 565684417,
+        "operations_per_second": 176777.01028133498
+      }
+    }
+  ]
+}

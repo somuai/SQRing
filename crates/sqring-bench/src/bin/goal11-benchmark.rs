@@ -7,6 +7,7 @@ use iouring_mcp_redis::resp::RespClient;
 use redis::AsyncCommands;
 use serde::Serialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use sqring_bench::{summarize, LatencySummary};
 use sqring_memory::{
     CacheLookup, HotTierConfig, MemoryStore, MemoryStoreConfig, RecordInput, ToolCallCacheKey,
@@ -27,6 +28,9 @@ const NORMAL_WARMUP: usize = 1_000;
 const EXPENSIVE_WARMUP: usize = 100;
 const BATCH: usize = 1_000;
 const AGENTS: usize = 32;
+const CONCURRENT_CONNECTIONS: usize = 1_000;
+const CONCURRENT_WARMUP: usize = 10;
+const CONCURRENT_OPS: usize = 100;
 const VECTOR_DIMENSIONS: usize = 128;
 
 #[cfg(target_os = "linux")]
@@ -39,6 +43,7 @@ type BoxError = Box<dyn std::error::Error>;
 struct Artifact {
     schema_version: u32,
     commit: String,
+    harness_sha256: String,
     hardware: Hardware,
     protocol: Protocol,
     backend: Backend,
@@ -58,6 +63,11 @@ struct Hardware {
 
 #[derive(Debug, Serialize)]
 struct Protocol {
+    input_timing: &'static str,
+    concurrent_connections: usize,
+    concurrent_warmup_per_connection: usize,
+    concurrent_operations_per_connection: usize,
+    pipeline_depth_per_connection: usize,
     percentile_definition: &'static str,
     normal_samples: usize,
     normal_warmup: usize,
@@ -92,12 +102,17 @@ struct Row {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args().skip(1);
-    let backend_name = arguments
-        .next()
-        .ok_or("usage: goal11-benchmark BACKEND ADDRESS OUTPUT [--include-native]")?;
+    let backend_name = arguments.next().ok_or(
+        "usage: goal11-benchmark BACKEND ADDRESS OUTPUT [--include-native|--sequential-only]",
+    )?;
     let address = arguments.next().ok_or("missing backend address")?;
     let output = arguments.next().ok_or("missing output path")?;
-    let include_native = arguments.next().as_deref() == Some("--include-native");
+    let mode = arguments.next();
+    let include_native = mode.as_deref() == Some("--include-native");
+    let sequential_only = mode.as_deref() == Some("--sequential-only");
+    if mode.is_some() && !include_native && !sequential_only {
+        return Err("unexpected mode".into());
+    }
     if arguments.next().is_some() {
         return Err("unexpected argument".into());
     }
@@ -110,7 +125,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .enable_timer()
         .build()?;
     #[cfg(target_os = "linux")]
-    let artifact = runtime.block_on(run(&backend_name, &address, include_native))?;
+    let artifact = runtime.block_on(run(
+        &backend_name,
+        &address,
+        include_native,
+        sequential_only,
+    ))?;
     #[cfg(target_os = "linux")]
     let encoded = serde_json::to_vec_pretty(&artifact)?;
     #[cfg(target_os = "linux")]
@@ -125,6 +145,7 @@ async fn run(
     backend_name: &str,
     address: &str,
     include_native: bool,
+    sequential_only: bool,
 ) -> Result<Artifact, Box<dyn std::error::Error>> {
     if monoio::utils::uring_capability() != monoio::utils::UringCapability::Available {
         return Err("Goal 11 benchmark requires a real forced IoUringDriver".into());
@@ -132,15 +153,27 @@ async fn run(
     wait_for_backend(address).await?;
     flush_backend(address).await?;
     let mut rows = resp_rows(address).await?;
+    if !sequential_only {
+        rows.extend(concurrent_rows(address, backend_name == "dragonfly").await?);
+    }
     if include_native {
         rows.extend(native_rows()?);
         rows.extend(persistence_rows().await?);
     }
     Ok(Artifact {
-        schema_version: 1,
+        schema_version: 2,
         commit: command_output("git", &["rev-parse", "HEAD"]),
+        harness_sha256: format!(
+            "{:x}",
+            Sha256::digest(include_bytes!("goal11-benchmark.rs"))
+        ),
         hardware: hardware(),
         protocol: Protocol {
+            input_timing: "identical key and payload construction inside every SET timer",
+            concurrent_connections: CONCURRENT_CONNECTIONS,
+            concurrent_warmup_per_connection: CONCURRENT_WARMUP,
+            concurrent_operations_per_connection: CONCURRENT_OPS,
+            pipeline_depth_per_connection: 1,
             percentile_definition: "nearest-rank over integer nanoseconds",
             normal_samples: NORMAL_SAMPLES,
             normal_warmup: NORMAL_WARMUP,
@@ -257,12 +290,11 @@ async fn monoio_batch(
     start: usize,
     count: usize,
 ) -> Result<(Vec<u64>, u64), Box<dyn std::error::Error>> {
-    let payload = value();
     let mut samples = Vec::with_capacity(count);
     let batch_started = Instant::now();
     for index in start..start + count {
-        let key = key(index);
         let started = Instant::now();
+        let (key, payload) = operation_inputs(index);
         client.set(&key, &payload).await?;
         samples.push(nanos(started.elapsed()));
     }
@@ -272,6 +304,7 @@ async fn monoio_batch(
 enum TokioRequest {
     Warmup(usize),
     Measure { start: usize, count: usize },
+    Concurrent,
     Stop,
 }
 
@@ -294,16 +327,21 @@ fn tokio_worker(address: String) -> Result<TokioWorker, BoxError> {
             .map_err(|error| error.to_string())?;
         let client =
             redis::Client::open(format!("redis://{address}")).map_err(|error| error.to_string())?;
-        let mut connection = runtime
-            .block_on(client.get_multiplexed_tokio_connection())
-            .map_err(|error| error.to_string())?;
+        let mut connection = None;
         while let Ok(request) = request_rx.recv() {
             match request {
                 TokioRequest::Warmup(count) => {
+                    connection = Some(
+                        runtime
+                            .block_on(client.get_multiplexed_tokio_connection())
+                            .map_err(|error| error.to_string())?,
+                    );
+                    let connection = connection.as_mut().ok_or("connection unavailable")?;
                     let result = runtime.block_on(async {
                         for index in 0..count {
+                            let (key, payload) = operation_inputs(index);
                             let _: () = connection
-                                .set(key(index), value())
+                                .set(&key, &payload)
                                 .await
                                 .map_err(|error| error.to_string())?;
                         }
@@ -314,13 +352,15 @@ fn tokio_worker(address: String) -> Result<TokioWorker, BoxError> {
                         .map_err(|error| error.to_string())?;
                 }
                 TokioRequest::Measure { start, count } => {
+                    let connection = connection.as_mut().ok_or("connection unavailable")?;
                     let measured = runtime.block_on(async {
                         let mut samples = Vec::with_capacity(count);
                         let batch_started = Instant::now();
                         for index in start..start + count {
                             let started = Instant::now();
+                            let (key, payload) = operation_inputs(index);
                             let _: () = connection
-                                .set(key(index), value())
+                                .set(&key, &payload)
                                 .await
                                 .map_err(|error| error.to_string())?;
                             samples.push(nanos(started.elapsed()));
@@ -331,12 +371,137 @@ fn tokio_worker(address: String) -> Result<TokioWorker, BoxError> {
                         .send(measured)
                         .map_err(|error| error.to_string())?;
                 }
+                TokioRequest::Concurrent => {
+                    drop(connection.take());
+                    let measured = runtime.block_on(tokio_concurrent(&client));
+                    response_tx
+                        .send(measured)
+                        .map_err(|error| error.to_string())?;
+                    return Ok(());
+                }
                 TokioRequest::Stop => return Ok(()),
             }
         }
         Ok(())
     });
     Ok((request_tx, response_rx, worker))
+}
+
+fn operation_inputs(index: usize) -> (String, String) {
+    (key(index), value())
+}
+
+async fn concurrent_rows(address: &str, tokio_first: bool) -> Result<Vec<Row>, BoxError> {
+    let (monoio, tokio) = if tokio_first {
+        let tokio = measure_tokio_concurrent(address)?;
+        (monoio_concurrent(address).await?, tokio)
+    } else {
+        let monoio = monoio_concurrent(address).await?;
+        (monoio, measure_tokio_concurrent(address)?)
+    };
+    Ok(vec![
+        Row {
+            operation: "RESP2 SET high-concurrency/batched (N=1000, pipeline depth=1)".into(),
+            implementation: "SQRing RespClient / forced Monoio IoUringDriver".into(),
+            summary: summarize(monoio.0, monoio.1)?,
+        },
+        Row {
+            operation: "RESP2 SET high-concurrency/batched (N=1000, pipeline depth=1)".into(),
+            implementation: "redis crate / Tokio epoll".into(),
+            summary: summarize(tokio.0, tokio.1)?,
+        },
+    ])
+}
+
+fn measure_tokio_concurrent(address: &str) -> Result<(Vec<u64>, u64), BoxError> {
+    let (request_tx, response_rx, worker) = tokio_worker(address.to_owned())?;
+    request_tx.send(TokioRequest::Concurrent)?;
+    let result = response_rx.recv()?;
+    worker
+        .join()
+        .map_err(|_| "Tokio concurrent worker panicked")??;
+    Ok(result?)
+}
+
+async fn monoio_concurrent(address: &str) -> MeasuredBatch {
+    let mut connections = Vec::with_capacity(CONCURRENT_CONNECTIONS);
+    for connection_index in 0..CONCURRENT_CONNECTIONS {
+        let mut client = RespClient::connect(address)
+            .await
+            .map_err(|e| e.to_string())?;
+        for operation in 0..CONCURRENT_WARMUP {
+            let (key, payload) = operation_inputs(connection_index * CONCURRENT_OPS + operation);
+            client
+                .set(&key, &payload)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        connections.push(client);
+    }
+    let mut tasks = Vec::with_capacity(CONCURRENT_CONNECTIONS);
+    let phase = Instant::now();
+    for (connection_index, mut client) in connections.into_iter().enumerate() {
+        tasks.push(monoio::spawn(async move {
+            let mut samples = Vec::with_capacity(CONCURRENT_OPS);
+            for operation in 0..CONCURRENT_OPS {
+                let started = Instant::now();
+                let (key, payload) =
+                    operation_inputs(connection_index * CONCURRENT_OPS + operation);
+                client
+                    .set(&key, &payload)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                samples.push(nanos(started.elapsed()));
+            }
+            Ok::<_, String>(samples)
+        }));
+    }
+    let mut samples = Vec::with_capacity(CONCURRENT_CONNECTIONS * CONCURRENT_OPS);
+    for task in tasks {
+        samples.extend(task.await?);
+    }
+    Ok((samples, nanos(phase.elapsed())))
+}
+
+async fn tokio_concurrent(client: &redis::Client) -> MeasuredBatch {
+    let mut connections = Vec::with_capacity(CONCURRENT_CONNECTIONS);
+    for connection_index in 0..CONCURRENT_CONNECTIONS {
+        let mut connection = client
+            .get_multiplexed_tokio_connection()
+            .await
+            .map_err(|e| e.to_string())?;
+        for operation in 0..CONCURRENT_WARMUP {
+            let (key, payload) = operation_inputs(connection_index * CONCURRENT_OPS + operation);
+            let _: () = connection
+                .set(&key, &payload)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        connections.push(connection);
+    }
+    let mut tasks = Vec::with_capacity(CONCURRENT_CONNECTIONS);
+    let phase = Instant::now();
+    for (connection_index, mut connection) in connections.into_iter().enumerate() {
+        tasks.push(tokio::spawn(async move {
+            let mut samples = Vec::with_capacity(CONCURRENT_OPS);
+            for operation in 0..CONCURRENT_OPS {
+                let started = Instant::now();
+                let (key, payload) =
+                    operation_inputs(connection_index * CONCURRENT_OPS + operation);
+                let _: () = connection
+                    .set(&key, &payload)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                samples.push(nanos(started.elapsed()));
+            }
+            Ok::<_, String>(samples)
+        }));
+    }
+    let mut samples = Vec::with_capacity(CONCURRENT_CONNECTIONS * CONCURRENT_OPS);
+    for task in tasks {
+        samples.extend(task.await.map_err(|e| e.to_string())??);
+    }
+    Ok((samples, nanos(phase.elapsed())))
 }
 
 fn native_rows() -> Result<Vec<Row>, Box<dyn std::error::Error>> {
@@ -693,4 +858,50 @@ fn command_output(program: &str, arguments: &[&str]) -> String {
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .unwrap_or_else(|| "unavailable".to_owned())
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    #[test]
+    fn fixed_conditions_cover_equal_inputs_and_sample_counts() {
+        assert_eq!(CONCURRENT_CONNECTIONS * CONCURRENT_OPS, NORMAL_SAMPLES);
+        let mut keys = std::collections::HashSet::new();
+        for index in 0..NORMAL_SAMPLES {
+            let (key, payload) = operation_inputs(index);
+            assert_eq!(key.len(), 32);
+            assert_eq!(payload, "v".repeat(128));
+            assert!(keys.insert(key));
+        }
+    }
+
+    #[test]
+    fn both_sequential_paths_share_inputs_after_starting_the_timer() {
+        // Source invariant complements behavioral input tests: asymmetric
+        // preparation must not quietly reappear in either benchmark timer.
+        let source = include_str!("goal11-benchmark.rs");
+        let monoio = source
+            .split("async fn monoio_batch(")
+            .nth(1)
+            .unwrap()
+            .split("enum TokioRequest")
+            .next()
+            .unwrap();
+        let tokio = source
+            .split("TokioRequest::Measure { start, count } =>")
+            .nth(1)
+            .unwrap()
+            .split("TokioRequest::Concurrent =>")
+            .next()
+            .unwrap();
+        for body in [monoio, tokio] {
+            let timer = body.find("let started = Instant::now();").unwrap();
+            let inputs = body
+                .find("let (key, payload) = operation_inputs(index);")
+                .unwrap();
+            let call = body.find(".set(&key, &payload)").unwrap();
+            assert!(timer < inputs && inputs < call);
+        }
+    }
 }

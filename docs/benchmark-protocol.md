@@ -46,6 +46,178 @@ derived artifacts are not committed here.
 
 ## Goal 11: full-system benchmark
 
+### Predetermined timing-correction protocol (2026-09-13)
+
+This is a measurement correction, not a client capability change. The old
+RESP comparison below used asymmetric per-operation timer boundaries:
+SQRing constructed its key before timing and reused a payload, while Tokio
+constructed both during timing. Those historical rows are retained for
+provenance, but are superseded for fair-comparison claims by corrected rows
+once measured. Native and persistence rows are unaffected.
+
+Both clients now construct the same 32-byte key and 128-byte payload inside
+each operation's timer. Corrected sequential sampling remains 100,000 SETs,
+1,000 warmups, one persistent connection, alternating 1,000-operation client
+batches. The additional **high-concurrency/batched** condition uses exactly
+1,000 persistent connections per client, 10 warmup SETs per connection and
+100 measured SETs per connection (100,000 observations per client). It is
+the high-concurrency variant, **not RESP pipelining**: at most one SET per
+connection is outstanding, at most 1,000 overall. Connection setup and
+warmup are excluded. Each client uses one current-thread runtime; connections
+are all established before measurement. The timer for each SET includes
+input construction and awaiting its response; throughput uses whole-phase
+wall time, including task dispatch/join overhead. This is closed-loop load,
+not an open-loop queueing-latency test; samples across connections are not
+independent trials. High-concurrency client order is fixed: SQRing then
+Tokio on Redis, Tokio then SQRing on Dragonfly. Both regimes run once per
+backend without parameter search, retries, or confirmation reruns. Failures
+must be reported, not dropped from successful latency percentiles.
+
+The [upstream liburing manual](https://kernel.googlesource.com/pub/scm/linux/kernel/git/axboe/liburing/+/refs/heads/master/man/io_uring.7)
+describes batching submissions/completions to amortize kernel transitions.
+Concurrency enables that opportunity but does not establish actual syscall
+batch sizes. Sequential depth-one requests cannot amortize a transition over
+multiple outstanding requests, so this mechanism offers no batching benefit
+there. This is **not** a universal claim that io_uring can never improve
+depth-one latency or must outperform epoll at high concurrency; implementations,
+runtime scheduling, backend work, and the actual kernel still decide the result.
+The corrected experiment records both outcomes without assuming a winner.
+
+Predetermined environment: local Docker Desktop LinuxKit `6.10.14-linuxkit`
+on ARM64, 12 VM logical CPUs and 8,025,148 KiB VM RAM. The benchmark container
+is limited to two CPUs and 2 GiB; each dedicated backend container is limited
+to two CPUs and 1 GiB, using Redis `8.8.2-alpine3.23` and Dragonfly `v1.40.0`,
+one backend at a time on a private Docker network. Neither ports nor existing
+backend databases are reused. The benchmark's `FLUSHDB` therefore touches
+only its disposable backend. Forced io_uring runs with container seccomp
+unconfined; this experiment measures clients, not the production seccomp
+posture. Host CPU: Apple M4 Pro. Release build, Rust 1.98, Clang 19 for native
+C/C++ dependencies, no SQPOLL or registered buffers. The whole
+invocation has a fixed 300-second timeout. Unrelated containers share the VM
+and are left running: these are single-run, potentially noisy within-host
+comparisons, not a reproduction of Azure's absolute historical timings.
+Artifact source SHA-256 identifies the exact harness even before committing.
+Compiler setup required GCC 12/Clang 14 compatibility attempts followed by
+Clang 19 because the existing `numkong` ARM intrinsics did not build with the
+older compilers; those were build failures, not measured trials. The final
+link explicitly includes Clang 19's `libclang_rt.builtins-aarch64.a` for the
+existing dependency's `__arm_get_current_vg` symbol (Rust disables default
+native runtime libraries). No dependency source or feature was changed. Backend
+images are `sha256:96cb544fa0af5aa898d160cffb7dae70c3df117190fc123831c64712cda425ff`
+(Redis) and `sha256:18228a84e2305d60de390f972f9622ec252120834b22c12b9e5025144b0b37fe`
+(Dragonfly). Redis protected mode is disabled only on this disposable private
+network; Dragonfly is bound to `0.0.0.0` inside its private container.
+
+### Corrected results — one run per backend, 2026-09-14 IST
+
+Both invocations exited successfully on the configuration above, with
+100,000 successful observations in **each** of eight client/regime/backend
+rows, zero observed operation errors, no timeout, and no reruns. The benchmark
+returns an error rather than dropping failed requests. The Rust version
+actually resolved by the image was **1.98.1 (48a229cea 2026-09-01)**.
+
+| Regime | Backend | Client | p50 (us) | p95 (us) | p99 (us) | p99.9 (us) | Throughput (ops/s) |
+|---|---|---|---:|---:|---:|---:|---:|
+| Corrected sequential, depth 1 | Redis 8.8.2 | SQRing / io_uring | 37.625 | 46.333 | 66.542 | 179.750 | 25,909.5 |
+| Corrected sequential, depth 1 | Redis 8.8.2 | redis / Tokio epoll | 38.458 | 46.125 | 61.416 | 145.584 | 25,777.7 |
+| **High-concurrency/batched**, N=1,000, pipeline depth 1 | Redis 8.8.2 | SQRing / io_uring | 4,964.834 | 6,311.875 | 7,336.083 | 11,223.584 | 193,197.2 |
+| **High-concurrency/batched**, N=1,000, pipeline depth 1 | Redis 8.8.2 | redis / Tokio epoll | 3,868.750 | 5,735.584 | 6,157.042 | 6,561.125 | 238,498.0 |
+| Corrected sequential, depth 1 | Dragonfly 1.40.0 | SQRing / io_uring | 46.000 | 75.292 | 100.250 | 223.292 | 18,727.5 |
+| Corrected sequential, depth 1 | Dragonfly 1.40.0 | redis / Tokio epoll | 56.208 | 76.792 | 114.333 | 433.083 | 17,694.8 |
+| **High-concurrency/batched**, N=1,000, pipeline depth 1 | Dragonfly 1.40.0 | SQRing / io_uring | 5,438.750 | 6,017.417 | 6,168.625 | 6,319.459 | 182,505.3 |
+| **High-concurrency/batched**, N=1,000, pipeline depth 1 | Dragonfly 1.40.0 | redis / Tokio epoll | 5,539.084 | 7,280.750 | 7,945.625 | 9,102.417 | 176,777.0 |
+
+**Interpretation:** Redis still favors epoll at p99.9 in both regimes; under
+high concurrency epoll also has higher throughput and lower p50/p95/p99.
+Sequential Redis throughput is slightly higher for SQRing, not evidence of
+a statistically established advantage. The first Dragonfly run favored
+SQRing on the reported percentiles and throughput in both regimes, but its
+sequential result failed the predeclared stability check below. Thus neither
+client wins universally, and higher concurrency did **not**
+automatically make io_uring win on Redis. The large latency increase in the
+high-concurrency condition accompanies increased aggregate throughput; it
+must not be presented as improved single-request latency. No syscall-count
+instrumentation was collected, so the results do not prove batching occurred
+or identify it as the cause of any difference. These compare complete client
+implementations, not the kernel APIs in isolation. Different hardware/kernel,
+network path, and shared-VM noise also mean changes versus the historical
+Azure table cannot be attributed solely to the timer correction.
+
+Raw artifacts: [Redis](../crates/sqring-bench/results/goal11-timing-2026-09-14-redis.json)
+and [Dragonfly](../crates/sqring-bench/results/goal11-timing-2026-09-14-dragonfly.json).
+Their SHA-256s are respectively
+`992814dae03703e409e76ef24ff806ff95f6c569660e8e79160f5702b16bbdb8` and
+`467fa2a299891b5130acec0b06bad1eb80c8f9812a969a9a780533c7b9c6984d`.
+They record base checkout `ad83450b8689f3c663ea697d78b34474851726c4`, but the
+harness was uncommitted at measurement: its authoritative source SHA-256 is
+`c7e67a4770a1b669dd040ef0a91b27767243c95c01335f83b0ed3350664d8073`.
+The measured binary SHA-256 was
+`9431e9f20d5d09f9dfdb0a33f302b6c9cae73967c9e93c08aa41756f4034e8c0`.
+
+#### Predeclared Dragonfly sequential stability check
+
+Only the Dragonfly sequential row was repeated, once, using the same backend
+image, limits, Linux VM, input construction, timer boundaries, 1,000 warmups,
+and 100,000 samples. The `--sequential-only` execution mode skips the
+high-concurrency condition; it does not change the shared sequential path.
+No Redis or high-concurrency row was rerun. The mode addition changes the
+harness source/binary hashes, recorded below.
+
+| Run | Client | p50 (us) | p95 (us) | p99 (us) | p99.9 (us) | Throughput (ops/s) |
+|---|---|---:|---:|---:|---:|---:|
+| First | SQRing / io_uring | 46.000 | 75.292 | 100.250 | 223.292 | 18,727.5 |
+| First | redis / Tokio epoll | 56.208 | 76.792 | 114.333 | 433.083 | 17,694.8 |
+| Stability repeat | SQRing / io_uring | 46.000 | 76.542 | 119.000 | 286.166 | 18,498.6 |
+| Stability repeat | redis / Tokio epoll | 51.833 | 77.417 | 115.125 | 258.125 | 18,001.2 |
+
+Tokio/epoll p99.9 changed by **40.4%** relative to the first run, exceeding
+the predeclared 15% threshold. The apparent winner also reversed at p99.9:
+the repeat favored epoll by 28.041 us. **High variance observed on shared
+ARM64 VM; treat as a single-point observation, not a stable measurement.**
+Neither Dragonfly sequential run is evidence that either kernel interface is
+reliably faster. The first high-concurrency row was not repeated and remains
+a single-point observation subject to the same shared-VM caveat.
+
+Raw repeat artifact:
+[Dragonfly sequential stability repeat](../crates/sqring-bench/results/goal11-timing-2026-09-14-dragonfly-sequential-rerun.json),
+SHA-256 `d6f1a9d24110e2eafdfe7a965039d4ae71197251c30e579756a4617e52c8822a`.
+Its harness source SHA-256 is
+`ff1f896e2ca0591221527ccbce7413de17f4b97a984119db480482798f1ef31a`;
+the measured binary SHA-256 is
+`aa9daeea5ce0e949c0d93e2405461939fba0480441d61ed3ea20a555e642ea1b`.
+
+Reproduction inside the specified Linux build container (only use disposable
+backends: the harness issues `FLUSHDB`):
+
+```sh
+CC=clang-19 CXX=clang++-19 CARGO_TARGET_DIR=/tmp/bench-target \
+  CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo rustc --locked --release -j 2 -p sqring-bench --bin goal11-benchmark -- \
+  -C linker=clang-19 \
+  -C link-arg=/usr/lib/llvm-19/lib/clang/19/lib/linux/libclang_rt.builtins-aarch64.a
+timeout 300 /tmp/bench-target/release/goal11-benchmark \
+  redis sqring-methodology-redis-20260913:6379 /tmp/methodology-redis.json
+# Stop the disposable Redis server, then start the specified Dragonfly image.
+timeout 300 /tmp/bench-target/release/goal11-benchmark \
+  dragonfly sqring-methodology-dragonfly-20260913:6379 /tmp/methodology-dragonfly.json
+# The stability repeat used the same Dragonfly command with an additional
+# `--sequential-only`; it was run only once after the full experiment.
+```
+
+Set `SQRING_BENCH_IMAGE`, `SQRING_BENCH_IMAGE_ID`, `SQRING_BENCH_CPU_LIMIT=2`,
+and `SQRING_BENCH_MEMORY_LIMIT=1g` to record each backend's provenance as above.
+The existing CI workflow has automatic suspicious-result confirmation steps;
+it was **not** used to execute this one-run experiment and was not modified.
+Validation passed: `cargo fmt -p sqring-bench --check`,
+`cargo test --locked -p sqring-bench --all-targets` (25 tests), and
+`cargo clippy --locked -p sqring-bench --all-targets -- -D warnings`.
+Tests check the fixed input dimensions/unique keys/sample counts and enforce
+that both sequential paths construct inputs after starting their timer.
+The temporary benchmark containers/network were removed after preserving
+both artifacts; unrelated containers were not stopped or modified.
+
+### Historical RESP results — asymmetric timer boundaries
+
 These rows are the unretried result from successful fixed-environment job
 [`32926235201`](https://github.com/somuai/SQRing/actions/runs/32926235201),
 commit `72dc2935590f98ad12f6ecac88a5ca96c107b305`. The pinned runner label was

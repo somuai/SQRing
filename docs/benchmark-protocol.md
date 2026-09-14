@@ -171,8 +171,10 @@ writes, each with all 10,000 measured samples after 1,000 warmups. Execution
 stopped inside the first ANN-write trial; the available logs cannot distinguish
 its fixture population, warmup, or measured phase. Retrieval, hot-cache, and
 gateway-miss trials were not reached. No completed native-suite claim is made.
-The checkpoint SHA-256 is
+The downloaded checkpoint SHA-256 is
 `9150c307c4d86b588527eae018cb65397d2c9d374859ef0d10750c267538e1db`;
+the committed copy adds only a final newline and has SHA-256
+`bab15ccef189b5ddcd225adb97eeb9d8286f4ae6a50f48cc1ad4dfddc992ab14`.
 its harness hash was independently matched to the source at `c078038`.
 Plain writes have 15.676% maximum inter-trial spread (high variance); brute-force
 vector writes have 0.937%. Those vector trials each took about 55 minutes.

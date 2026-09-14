@@ -46,6 +46,95 @@ derived artifacts are not committed here.
 
 ## Goal 11: full-system benchmark
 
+### Standard RESP server characterization with memtier_benchmark
+
+The custom Rust client comparison below remains useful for comparing SQRing's
+RespClient with the redis crate, but it is not a server-industry reference
+benchmark and is no longer the primary Redis/Dragonfly characterization.
+SQRing now has a separate
+[memtier_benchmark runner](../crates/sqring-bench/scripts/run-memtier-comparison.sh).
+memtier_benchmark is Redis's purpose-built load generator; its upstream
+documentation defines p50, p99, and p99.9 reporting using HdrHistogram, and
+Dragonfly uses it in its own published benchmark protocols. This establishes
+tool and workload comparability, not a claim that one configuration is a
+universal industry standard.
+
+The runner pins these immutable multi-architecture image manifests, resolved
+on 2026-09-14:
+
+| Component | Version | Immutable image |
+|---|---|---|
+| memtier_benchmark | 2.5.1 | redislabs/memtier_benchmark@sha256:5f15b74f657fd30ee73453af9caa1781de1614f4d934d46feee711dc19b758af |
+| Redis | 8.8.2 Alpine 3.23 | redis@sha256:96cb544fa0af5aa898d160cffb7dae70c3df117190fc123831c64712cda425ff |
+| Dragonfly | 1.40.0 | ghcr.io/dragonflydb/dragonfly@sha256:18228a84e2305d60de390f972f9622ec252120834b22c12b9e5025144b0b37fe |
+
+The predetermined workload is ratio 1:15, 20 clients per thread, four
+threads, 256-byte values, and 100,000 requests per client, with distinct
+client seeds and p50/p99/p99.9 output. In memtier terminology, requests are
+per client, so 4 threads x 20 clients x 100,000 requests produces 8,000,000
+operations per backend trial. Each backend is flushed and measured exactly
+three consecutive times. The committed runner preserves every raw JSON and
+text result, derives a summary containing throughput/p50/p99/p99.9 for all
+six trials, and marks a backend high_variance when the relative spread of
+any reported metric is greater than 10%. It never selects a best run.
+
+The Linux runner uses host networking, disjoint server/client CPU sets
+(0 and 1-3 by default), and temporarily sets transparent huge pages to
+never, restoring the prior setting on exit. It records the kernel, CPU,
+virtualization type, THP state, exact software versions, image manifests,
+and SHA-256s beside the results. The manual GitHub Actions workflow runs the
+same script on ubuntu-latest; its output must still be labeled virtualized
+because CPU pinning and host networking do not turn a hosted runner into bare
+metal.
+
+**Measurement status:** no memtier numbers are recorded yet. The current host
+is macOS/ARM64 using Docker Desktop, Docker was unavailable during preparation,
+only 1.1 GiB was initially free, and the external T7 Shield was not mounted.
+Docker Desktop cannot satisfy the Linux host-network, host-THP, and meaningful
+CPU-isolation requirements. Running there and presenting the output as the
+requested reference result would be misleading. The workflow or a dedicated
+Linux host must execute the six fixed trials before this section gains a
+results table.
+
+Primary methodology references:
+[memtier_benchmark documentation](https://github.com/redis/memtier_benchmark)
+and
+[Dragonfly's published memtier configuration](https://www.dragonflydb.io/blog/dragonfly-swarm-2tb-enhanced-10m-rps-20m-with-pipelining).
+
+### Native agent-memory characterization
+
+The dedicated
+[native-memory-benchmark](../crates/sqring-bench/src/bin/native-memory-benchmark.rs)
+characterizes SQRing's own layer rather than comparing those operations with
+Redis or Dragonfly raw KV commands. It runs each row three times, with 1,000
+unmeasured warmups and 10,000 measured operations per run, reports
+p50/p99/p99.9 and throughput for every run, and flags a row when any reported
+metric has greater than 10% relative spread. The fixed conditions are:
+
+| Row | Fixed condition |
+|---|---|
+| memory_record, plain | One-shard public routing path, persistent WAL, each completion includes the configured durability sync |
+| memory_record, vector/exact | 1,536 dimensions, 64 interleaved agents so every agent stays below the 1,001-record ANN activation boundary, persistent WAL |
+| memory_record, vector/HNSW | 1,536 dimensions, one agent preloaded with 5,000 indexed records, persistent WAL |
+| memory_retrieve | HNSW semantic search plus exact rerank, k=10, 1,536 dimensions, 5,000 records |
+| tool-cache HIT | Public sharded cache-get path with mini-moka hot tier populated before warmup |
+| gateway cache MISS | Full gateway miss, real @modelcontextprotocol/server-everything 2026.7.4 stdio call lasting 0.2 seconds, then cache write; each sample uses a unique cache tenant so it cannot become a hit |
+
+Vector generation and owned input construction occur inside the record-call
+timer; fixture population, gateway initialization, connection/process startup,
+and warmup are excluded. Retrieval uses one fixed query so this measures
+steady-state query cost, not query-vector generation. The gateway row uses a
+discarding audit sink to isolate request processing from the operator-selected
+audit destination, while preserving the gateway's synchronous audit call.
+The benchmark records the OS, architecture, kernel, CPU model, Rust version,
+commit, and protocol in its JSON artifact.
+
+These rows are absolute SQRing operation costs. They are not directly
+comparable to Redis/Dragonfly throughput because the operations, durability,
+indexing, routing, and protocol work are different. Results will be inserted
+here only after the fixed suite finishes; partial or reduced-sample results are
+not substituted.
+
 ### Predetermined timing-correction protocol (2026-09-13)
 
 This is a measurement correction, not a client capability change. The old

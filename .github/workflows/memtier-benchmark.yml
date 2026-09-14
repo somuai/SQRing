@@ -1,0 +1,32 @@
+name: Authoritative memtier comparison
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  memtier:
+    name: Redis and Dragonfly, three fixed trials
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record runner virtualization
+        run: |
+          uname -a
+          lscpu
+          systemd-detect-virt || true
+      - name: Run pinned memtier protocol
+        run: |
+          sudo --preserve-env=SQRING_MEMTIER_SERVER_CPUSET,SQRING_MEMTIER_CLIENT_CPUSET \
+            crates/sqring-bench/scripts/run-memtier-comparison.sh \
+            "$GITHUB_WORKSPACE/memtier-results"
+      - name: Upload raw and summarized evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: memtier-comparison
+          path: memtier-results/
+          if-no-files-found: error

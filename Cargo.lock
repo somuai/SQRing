@@ -2144,6 +2144,7 @@ dependencies = [
 name = "sqring-bench"
 version = "0.1.0"
 dependencies = [
+ "futures-lite",
  "iouring-mcp-redis",
  "libc",
  "monoio",
@@ -2153,8 +2154,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sqring-gateway",
  "sqring-memory",
  "sqring-persist",
+ "sqring-shard",
  "tempfile",
  "time",
  "tokio",

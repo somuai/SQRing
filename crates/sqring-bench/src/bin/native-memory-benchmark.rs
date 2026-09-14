@@ -33,6 +33,7 @@ type BoxError = Box<dyn std::error::Error>;
 #[derive(Debug, Serialize)]
 struct Artifact {
     schema_version: u32,
+    execution_scope: Selection,
     status: &'static str,
     completed_rows: usize,
     expected_rows: usize,
@@ -89,6 +90,77 @@ struct VarianceAssessment {
 #[derive(Debug)]
 struct NullAuditSink;
 
+#[derive(Debug, Default, Serialize)]
+struct Selection {
+    operation: Option<String>,
+    trial: Option<usize>,
+    skip_gateway: bool,
+}
+
+impl Selection {
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, BoxError> {
+        let mut selection = Self::default();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--skip-gateway" if !selection.skip_gateway => selection.skip_gateway = true,
+                "--operation" if selection.operation.is_none() => {
+                    let operation = args.next().ok_or("missing operation")?;
+                    if ![
+                        "plain",
+                        "exact-write",
+                        "ann-write",
+                        "retrieve",
+                        "cache-hit",
+                        "gateway-miss",
+                    ]
+                    .contains(&operation.as_str())
+                    {
+                        return Err("unknown operation".into());
+                    }
+                    selection.operation = Some(operation);
+                }
+                "--trial" if selection.trial.is_none() => {
+                    let trial: usize = args.next().ok_or("missing trial")?.parse()?;
+                    if !(1..=RUNS).contains(&trial) {
+                        return Err("trial must be 1, 2, or 3".into());
+                    }
+                    selection.trial = Some(trial);
+                }
+                _ => return Err("unexpected or repeated option".into()),
+            }
+        }
+        if selection.trial.is_some() && selection.operation.is_none() {
+            return Err("--trial requires --operation".into());
+        }
+        if selection.skip_gateway && selection.operation.is_some() {
+            return Err("--skip-gateway cannot be combined with --operation".into());
+        }
+        Ok(selection)
+    }
+
+    fn includes(&self, operation: &str) -> bool {
+        self.operation
+            .as_deref()
+            .is_none_or(|selected| selected == operation)
+            && !(self.skip_gateway && operation == "gateway-miss")
+    }
+
+    fn trials(&self) -> std::ops::RangeInclusive<usize> {
+        self.trial.map_or(1..=RUNS, |trial| trial..=trial)
+    }
+
+    fn expected_rows(&self) -> usize {
+        let operations = if self.operation.is_some() {
+            1
+        } else if self.skip_gateway {
+            5
+        } else {
+            6
+        };
+        operations * self.trials().count()
+    }
+}
+
 impl AuditSink for NullAuditSink {
     fn record(&self, _entry: &AuditEntry) -> Result<(), String> {
         Ok(())
@@ -97,19 +169,10 @@ impl AuditSink for NullAuditSink {
 
 fn main() -> Result<(), BoxError> {
     let mut arguments = std::env::args().skip(1);
-    let output = PathBuf::from(
-        arguments
-            .next()
-            .ok_or("usage: native-memory-benchmark OUTPUT [--skip-gateway]")?,
-    );
-    let skip_gateway = match arguments.next().as_deref() {
-        None => false,
-        Some("--skip-gateway") => true,
-        Some(_) => return Err("unexpected option".into()),
-    };
-    if arguments.next().is_some() {
-        return Err("unexpected argument".into());
-    }
+    let output = PathBuf::from(arguments.next().ok_or(
+        "usage: native-memory-benchmark OUTPUT [--operation NAME [--trial 1|2|3] | --skip-gateway]",
+    )?);
+    let selection = Selection::parse(arguments)?;
 
     let started_at =
         time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?;
@@ -119,76 +182,38 @@ fn main() -> Result<(), BoxError> {
         Sha256::digest(include_bytes!("native-memory-benchmark.rs"))
     );
     let mut rows = Vec::new();
-    for run in 1..=RUNS {
-        rows.push(plain_persistent_record(run)?);
-        write_checkpoint(
-            &output,
-            &started_at,
-            &commit,
-            &harness_sha256,
-            &rows,
-            skip_gateway,
-            false,
-        )?;
-    }
-    for run in 1..=RUNS {
-        rows.push(brute_force_persistent_record(run)?);
-        write_checkpoint(
-            &output,
-            &started_at,
-            &commit,
-            &harness_sha256,
-            &rows,
-            skip_gateway,
-            false,
-        )?;
-    }
-    for run in 1..=RUNS {
-        rows.push(ann_persistent_record(run)?);
-        write_checkpoint(
-            &output,
-            &started_at,
-            &commit,
-            &harness_sha256,
-            &rows,
-            skip_gateway,
-            false,
-        )?;
-    }
-    for run in 1..=RUNS {
-        rows.push(ann_retrieve(run)?);
-        write_checkpoint(
-            &output,
-            &started_at,
-            &commit,
-            &harness_sha256,
-            &rows,
-            skip_gateway,
-            false,
-        )?;
-    }
-    for run in 1..=RUNS {
-        rows.push(hot_cache_hit(run)?);
-        write_checkpoint(
-            &output,
-            &started_at,
-            &commit,
-            &harness_sha256,
-            &rows,
-            skip_gateway,
-            false,
-        )?;
-    }
-    if !skip_gateway {
-        for run in 1..=RUNS {
-            rows.push(gateway_cache_miss(run)?);
+    write_checkpoint(
+        &output,
+        &started_at,
+        &commit,
+        &harness_sha256,
+        &rows,
+        &selection,
+        false,
+    )?;
+    type Benchmark = fn(usize) -> Result<BenchmarkRun, BoxError>;
+    let operations: [(&str, Benchmark); 6] = [
+        ("plain", plain_persistent_record),
+        ("exact-write", brute_force_persistent_record),
+        ("ann-write", ann_persistent_record),
+        ("retrieve", ann_retrieve),
+        ("cache-hit", hot_cache_hit),
+        ("gateway-miss", gateway_cache_miss),
+    ];
+    for (name, benchmark) in operations {
+        if !selection.includes(name) {
+            continue;
+        }
+        for run in selection.trials() {
+            eprintln!("starting {name} trial {run}: fixture and warmup precede measurement");
+            rows.push(benchmark(run)?);
             write_checkpoint(
                 &output,
                 &started_at,
                 &commit,
                 &harness_sha256,
                 &rows,
-                skip_gateway,
+                &selection,
                 false,
             )?;
         }
@@ -199,7 +224,7 @@ fn main() -> Result<(), BoxError> {
         &commit,
         &harness_sha256,
         &rows,
-        skip_gateway,
+        &selection,
         true,
     )?;
     println!("{}", std::fs::read_to_string(&output)?);
@@ -212,13 +237,21 @@ fn write_checkpoint(
     commit: &str,
     harness_sha256: &str,
     rows: &[BenchmarkRun],
-    skip_gateway: bool,
+    selection: &Selection,
     complete: bool,
 ) -> Result<(), BoxError> {
-    let expected_rows = RUNS * if skip_gateway { 5 } else { 6 };
-    let variance = assess_variance(rows, complete)?;
+    let expected_rows = selection.expected_rows();
+    if complete && rows.len() != expected_rows {
+        return Err("selected execution has missing rows".into());
+    }
+    let variance = assess_variance(rows, complete && selection.trial.is_none())?;
     let artifact = Artifact {
-        schema_version: 1,
+        schema_version: 2,
+        execution_scope: Selection {
+            operation: selection.operation.clone(),
+            trial: selection.trial,
+            skip_gateway: selection.skip_gateway,
+        },
         status: if complete { "complete" } else { "in_progress" },
         completed_rows: rows.len(),
         expected_rows,
@@ -277,17 +310,26 @@ fn assess_variance(
                 return Ok(None);
             }
             let metrics = [
-                summaries.iter().map(|summary| summary.p50_ns).collect(),
-                summaries.iter().map(|summary| summary.p99_ns).collect(),
-                summaries.iter().map(|summary| summary.p99_9_ns).collect(),
                 summaries
                     .iter()
-                    .map(|summary| summary.operations_per_second.round() as u64)
+                    .map(|summary| summary.p50_ns as f64)
+                    .collect(),
+                summaries
+                    .iter()
+                    .map(|summary| summary.p99_ns as f64)
+                    .collect(),
+                summaries
+                    .iter()
+                    .map(|summary| summary.p99_9_ns as f64)
+                    .collect(),
+                summaries
+                    .iter()
+                    .map(|summary| summary.operations_per_second)
                     .collect(),
             ];
             let maximum_relative_spread_percent = metrics
                 .iter()
-                .map(|values: &Vec<u64>| relative_spread_percent(values))
+                .map(|values: &Vec<f64>| relative_spread_percent(values))
                 .fold(0.0_f64, f64::max);
             Ok(Some(VarianceAssessment {
                 operation,
@@ -304,9 +346,9 @@ fn assess_variance(
         .collect()
 }
 
-fn relative_spread_percent(values: &[u64]) -> f64 {
-    let minimum = *values.iter().min().expect("run group is nonempty") as f64;
-    let maximum = *values.iter().max().expect("run group is nonempty") as f64;
+fn relative_spread_percent(values: &[f64]) -> f64 {
+    let minimum = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let maximum = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if minimum == 0.0 {
         if maximum == 0.0 {
             0.0
@@ -479,6 +521,7 @@ fn measure(
     for index in 0..WARMUP {
         invoke(index).map_err(|error| format!("{operation} warmup failed: {error}"))?;
     }
+    eprintln!("{operation} trial {run}: warmup complete, measuring {SAMPLES} operations");
     let mut samples = Vec::with_capacity(SAMPLES);
     let phase = Instant::now();
     for index in 0..SAMPLES {
@@ -528,6 +571,9 @@ fn populate_vectors(memory: &ShardedMemory, agent: &str, count: usize) -> Result
         let mut input = RecordInput::new(agent, format!("semantic record {index}"));
         input.vector = Some(deterministic_vector(index as u64 + 1));
         block_on(memory.record(input))?;
+        if (index + 1) % 1_000 == 0 {
+            eprintln!("fixture {agent}: {}/{} vectors populated", index + 1, count);
+        }
     }
     Ok(())
 }
@@ -663,7 +709,31 @@ mod tests {
 
     #[test]
     fn variance_threshold_is_strictly_greater_than_ten_percent() {
-        assert!((relative_spread_percent(&[100, 110, 105]) - 10.0).abs() < f64::EPSILON);
-        assert!(relative_spread_percent(&[100, 111, 105]) > 10.0);
+        assert!((relative_spread_percent(&[100.0, 110.0, 105.0]) - 10.0).abs() < f64::EPSILON);
+        assert!(relative_spread_percent(&[100.0, 111.0, 105.0]) > 10.0);
+        assert!(relative_spread_percent(&[0.3, 0.34, 0.32]) > 10.0);
+    }
+
+    #[test]
+    fn selection_preserves_trial_identity_and_rejects_ambiguous_execution() {
+        let parse = |args: &[&str]| Selection::parse(args.iter().map(|arg| (*arg).to_owned()));
+        let single = parse(&["--operation", "ann-write", "--trial", "2"]).unwrap();
+        assert!(single.includes("ann-write"));
+        assert!(!single.includes("plain"));
+        assert_eq!(single.trials().collect::<Vec<_>>(), vec![2]);
+        assert_eq!(single.expected_rows(), 1);
+        let group = parse(&["--operation", "retrieve"]).unwrap();
+        assert_eq!(group.trials().collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(group.expected_rows(), 3);
+        assert_eq!(parse(&[]).unwrap().expected_rows(), 18);
+        assert_eq!(parse(&["--skip-gateway"]).unwrap().expected_rows(), 15);
+        for invalid in [
+            vec!["--trial", "1"],
+            vec!["--operation", "missing"],
+            vec!["--operation", "ann-write", "--trial", "4"],
+            vec!["--operation", "retrieve", "--skip-gateway"],
+        ] {
+            assert!(parse(&invalid).is_err(), "{invalid:?}");
+        }
     }
 }

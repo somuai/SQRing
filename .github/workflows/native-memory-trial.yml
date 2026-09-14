@@ -1,0 +1,49 @@
+name: Native memory bounded execution
+
+on:
+  workflow_call:
+    inputs:
+      operation:
+        required: true
+        type: string
+      trial:
+        default: 0
+        type: number
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ inputs.operation }} trial ${{ inputs.trial }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install independently built Everything server fixture
+        working-directory: tests/fixtures/mcp-everything
+        run: npm ci --ignore-scripts
+      - name: Build fixed release benchmark
+        run: cargo build --locked --release -p sqring-bench --bin native-memory-benchmark
+      - name: Measure selected condition
+        env:
+          BENCH_OPERATION: ${{ inputs.operation }}
+          BENCH_TRIAL: ${{ inputs.trial }}
+        run: |
+          args=(native-memory-results.json --operation "$BENCH_OPERATION")
+          if [ "$BENCH_TRIAL" != 0 ]; then args+=(--trial "$BENCH_TRIAL"); fi
+          target/release/native-memory-benchmark "${args[@]}"
+      - name: Show checkpoint
+        if: always()
+        run: |
+          if test -f native-memory-results.json; then
+            jq '{status,execution_scope,completed_rows,expected_rows,commit,harness_sha256,host,variance}' native-memory-results.json
+          fi
+      - name: Upload checkpoint or completed evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-memory-${{ inputs.operation }}-${{ inputs.trial }}
+          path: native-memory-results.json
+          if-no-files-found: warn

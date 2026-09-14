@@ -182,6 +182,26 @@ The original five-hour execution budget was insufficient. Remaining work needs
 separate bounded jobs with the same workload and sample counts; no performance
 parameters were tuned and no retry was launched for this failed execution.
 
+Continuation plan: preserve the six completed trials above. Run retrieval,
+hot-cache, and gateway-miss conditions in separate jobs, with three consecutive
+trials per job. Run ANN-write trials 1, 2, and 3 sequentially in separate jobs,
+each with a six-hour budget and its own full fixture, warmup, and sample count.
+This changes execution placement only. Each ANN trial gets a fresh hosted VM;
+its three-run spread therefore includes between-runner variability, not just
+within-host variability. Preserve per-artifact hardware and source provenance,
+and do not describe a single-trial artifact as a completed three-trial condition.
+The earlier interrupted ANN attempt remains disclosed and is not a completed
+sample set. If one full ANN trial still exceeds six hours, report that limit
+without reducing samples. The persistent path exports/imports a validation copy
+before committing each mutation (`PersistentMemory::commit_with_checkpoint_threshold`),
+so ANN-active writes include rebuilding that validation index; this is existing
+production behavior, not an extra operation inserted by the benchmark.
+The continuation harness logs fixture and warmup boundaries outside sample
+timers. Its variance calculation retains fractional throughput instead of
+rounding ops/s to an integer (which could hide variation for slow operations).
+Existing raw latency and throughput results remain unchanged; final combined
+variance is recomputed from the recorded unrounded values.
+
 ### Predetermined timing-correction protocol (2026-09-13)
 
 This is a measurement correction, not a client capability change. The old

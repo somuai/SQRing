@@ -2,12 +2,6 @@ name: Authoritative memtier comparison
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - codex/setup-goal-sequence
-    paths:
-      - .github/workflows/memtier-benchmark.yml
-      - crates/sqring-bench/scripts/run-memtier-comparison.sh
 
 permissions:
   contents: read

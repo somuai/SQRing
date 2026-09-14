@@ -1,6 +1,7 @@
 use futures_lite::future::block_on;
 use serde::Serialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqring_bench::{summarize, LatencySummary};
 use sqring_gateway::{AuditEntry, AuditSink, CachePolicy, Gateway, RequestContext, StdioUpstream};
 use sqring_memory::{CacheLookup, HotTierConfig, MemoryStoreConfig, RecordInput, ToolCallCacheKey};
@@ -36,6 +37,7 @@ struct Artifact {
     completed_rows: usize,
     expected_rows: usize,
     commit: String,
+    harness_sha256: String,
     started_at: String,
     host: Host,
     protocol: Protocol,
@@ -110,34 +112,95 @@ fn main() -> Result<(), BoxError> {
 
     let started_at =
         time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?;
+    let commit = command_output("git", &["rev-parse", "HEAD"]);
+    let harness_sha256 = format!(
+        "{:x}",
+        Sha256::digest(include_bytes!("native-memory-benchmark.rs"))
+    );
     let mut rows = Vec::new();
     for run in 1..=RUNS {
         rows.push(plain_persistent_record(run)?);
-        write_checkpoint(&output, &started_at, &rows, skip_gateway, false)?;
+        write_checkpoint(
+            &output,
+            &started_at,
+            &commit,
+            &harness_sha256,
+            &rows,
+            skip_gateway,
+            false,
+        )?;
     }
     for run in 1..=RUNS {
         rows.push(brute_force_persistent_record(run)?);
-        write_checkpoint(&output, &started_at, &rows, skip_gateway, false)?;
+        write_checkpoint(
+            &output,
+            &started_at,
+            &commit,
+            &harness_sha256,
+            &rows,
+            skip_gateway,
+            false,
+        )?;
     }
     for run in 1..=RUNS {
         rows.push(ann_persistent_record(run)?);
-        write_checkpoint(&output, &started_at, &rows, skip_gateway, false)?;
+        write_checkpoint(
+            &output,
+            &started_at,
+            &commit,
+            &harness_sha256,
+            &rows,
+            skip_gateway,
+            false,
+        )?;
     }
     for run in 1..=RUNS {
         rows.push(ann_retrieve(run)?);
-        write_checkpoint(&output, &started_at, &rows, skip_gateway, false)?;
+        write_checkpoint(
+            &output,
+            &started_at,
+            &commit,
+            &harness_sha256,
+            &rows,
+            skip_gateway,
+            false,
+        )?;
     }
     for run in 1..=RUNS {
         rows.push(hot_cache_hit(run)?);
-        write_checkpoint(&output, &started_at, &rows, skip_gateway, false)?;
+        write_checkpoint(
+            &output,
+            &started_at,
+            &commit,
+            &harness_sha256,
+            &rows,
+            skip_gateway,
+            false,
+        )?;
     }
     if !skip_gateway {
         for run in 1..=RUNS {
             rows.push(gateway_cache_miss(run)?);
-            write_checkpoint(&output, &started_at, &rows, skip_gateway, false)?;
+            write_checkpoint(
+                &output,
+                &started_at,
+                &commit,
+                &harness_sha256,
+                &rows,
+                skip_gateway,
+                false,
+            )?;
         }
     }
-    write_checkpoint(&output, &started_at, &rows, skip_gateway, true)?;
+    write_checkpoint(
+        &output,
+        &started_at,
+        &commit,
+        &harness_sha256,
+        &rows,
+        skip_gateway,
+        true,
+    )?;
     println!("{}", std::fs::read_to_string(&output)?);
     Ok(())
 }
@@ -145,6 +208,8 @@ fn main() -> Result<(), BoxError> {
 fn write_checkpoint(
     output: &Path,
     started_at: &str,
+    commit: &str,
+    harness_sha256: &str,
     rows: &[BenchmarkRun],
     skip_gateway: bool,
     complete: bool,
@@ -156,7 +221,8 @@ fn write_checkpoint(
         status: if complete { "complete" } else { "in_progress" },
         completed_rows: rows.len(),
         expected_rows,
-        commit: command_output("git", &["rev-parse", "HEAD"]),
+        commit: commit.to_owned(),
+        harness_sha256: harness_sha256.to_owned(),
         started_at: started_at.to_owned(),
         host: host(),
         protocol: Protocol {

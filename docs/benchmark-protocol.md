@@ -83,9 +83,11 @@ The Linux runner uses host networking, disjoint server/client CPU sets
 never, restoring the prior setting on exit. It records the kernel, CPU,
 virtualization type, THP state, exact software versions, image manifests,
 and SHA-256s beside the results. The manual GitHub Actions workflow runs the
-same script on ubuntu-latest; its output must still be labeled virtualized
-because CPU pinning and host networking do not turn a hosted runner into bare
-metal.
+same script on ubuntu-latest. The current hosted runner exposes only two
+logical CPUs, so that fallback pins the server to CPU 0 and the load generator
+to CPU 1; all four memtier threads therefore share one client CPU and may be
+load-generator-bound. Its output must still be labeled virtualized because CPU
+pinning and host networking do not turn a hosted runner into bare metal.
 
 **Measurement status:** no memtier numbers are recorded yet. The current host
 is macOS/ARM64 using Docker Desktop, Docker was unavailable during preparation,

@@ -24,6 +24,11 @@ jobs:
           lscpu
           systemd-detect-virt || true
       - name: Run pinned memtier protocol
+        env:
+          # This hosted runner exposes two logical CPUs. The four requested
+          # memtier threads share CPU 1 while the server stays on CPU 0.
+          SQRING_MEMTIER_SERVER_CPUSET: "0"
+          SQRING_MEMTIER_CLIENT_CPUSET: "1"
         run: |
           sudo --preserve-env=SQRING_MEMTIER_SERVER_CPUSET,SQRING_MEMTIER_CLIENT_CPUSET \
             crates/sqring-bench/scripts/run-memtier-comparison.sh \

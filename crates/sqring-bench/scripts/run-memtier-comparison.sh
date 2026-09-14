@@ -31,8 +31,8 @@ for command in docker jq lscpu sha256sum; do
 done
 
 logical_cpus=$(getconf _NPROCESSORS_ONLN)
-if (( logical_cpus < 4 )); then
-  echo "error: at least four logical CPUs are required for disjoint server/client pinning" >&2
+if (( logical_cpus < 2 )); then
+  echo "error: at least two logical CPUs are required for disjoint server/client pinning" >&2
   exit 2
 fi
 

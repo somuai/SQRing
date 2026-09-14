@@ -162,6 +162,24 @@ indexing, routing, and protocol work are different. Results will be inserted
 here only after the fixed suite finishes; partial or reduced-sample results are
 not substituted.
 
+**Incomplete execution, 2026-09-14:** [run 34812970689](https://github.com/somuai/SQRing/actions/runs/34812970689)
+at `c078038` was cancelled by the configured five-hour job limit; GitHub's
+annotation states “The job has exceeded the maximum execution time of 5h0m0s”.
+The [preserved checkpoint](../crates/sqring-bench/results/native-memory-2026-09-14-incomplete.json)
+contains 6/18 trials: three plain persistent writes and three brute-force vector
+writes, each with all 10,000 measured samples after 1,000 warmups. Execution
+stopped inside the first ANN-write trial; the available logs cannot distinguish
+its fixture population, warmup, or measured phase. Retrieval, hot-cache, and
+gateway-miss trials were not reached. No completed native-suite claim is made.
+The checkpoint SHA-256 is
+`9150c307c4d86b588527eae018cb65397d2c9d374859ef0d10750c267538e1db`;
+its harness hash was independently matched to the source at `c078038`.
+Plain writes have 15.676% maximum inter-trial spread (high variance); brute-force
+vector writes have 0.937%. Those vector trials each took about 55 minutes.
+The original five-hour execution budget was insufficient. Remaining work needs
+separate bounded jobs with the same workload and sample counts; no performance
+parameters were tuned and no retry was launched for this failed execution.
+
 ### Predetermined timing-correction protocol (2026-09-13)
 
 This is a measurement correction, not a client capability change. The old

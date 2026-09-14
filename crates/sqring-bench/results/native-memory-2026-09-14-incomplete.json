@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "status": "in_progress",
+  "completed_rows": 6,
+  "expected_rows": 18,
+  "commit": "c078038749ff4e27b57091dd6f1591a634b00f59",
+  "harness_sha256": "2d683d2d4475a811191ce8dbbafee314a99993a9276d7276b6849e88429c11a4",
+  "started_at": "2026-09-14T06:25:54.500721064Z",
+  "host": {
+    "operating_system": "linux",
+    "architecture": "x86_64",
+    "kernel": "Linux 6.17.0-1022-azure",
+    "cpu_model": "AMD EPYC 7763 64-Core Processor",
+    "logical_cpus": 2,
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "runtime_capability": "Available"
+  },
+  "protocol": {
+    "runs": 3,
+    "warmup_operations_per_run": 1000,
+    "measured_operations_per_run": 10000,
+    "percentile_definition": "nearest-rank over integer nanoseconds",
+    "vector_dimensions": 1536,
+    "semantic_records": 5000,
+    "semantic_k": 10,
+    "gateway_upstream": "@modelcontextprotocol/server-everything 2026.7.4 over stdio",
+    "gateway_miss_duration_seconds": 0.2,
+    "variance_threshold_percent": 10.0
+  },
+  "rows": [
+    {
+      "operation": "memory_record plain through shard + WAL/fdatasync",
+      "implementation": "sqring-shard + sqring-persist",
+      "run": 1,
+      "summary": {
+        "samples": 10000,
+        "mean_ns": 8978581.6463,
+        "p50_ns": 8522057,
+        "p95_ns": 16231431,
+        "p99_ns": 18659244,
+        "p99_9_ns": 21981102,
+        "max_ns": 29989294,
+        "elapsed_ns": 89787762310,
+        "operations_per_second": 111.3737523101883
+      }
+    },
+    {
+      "operation": "memory_record plain through shard + WAL/fdatasync",
+      "implementation": "sqring-shard + sqring-persist",
+      "run": 2,
+      "summary": {
+        "samples": 10000,
+        "mean_ns": 8582971.4391,
+        "p50_ns": 8094370,
+        "p95_ns": 15406463,
+        "p99_ns": 17282328,
+        "p99_9_ns": 20278841,
+        "max_ns": 24029620,
+        "elapsed_ns": 85831438688,
+        "operations_per_second": 116.50742610001349
+      }
+    },
+    {
+      "operation": "memory_record plain through shard + WAL/fdatasync",
+      "implementation": "sqring-shard + sqring-persist",
+      "run": 3,
+      "summary": {
+        "samples": 10000,
+        "mean_ns": 8456816.6159,
+        "p50_ns": 7715825,
+        "p95_ns": 17466611,
+        "p99_ns": 19991567,
+        "p99_9_ns": 22821920,
+        "max_ns": 30109268,
+        "elapsed_ns": 84569714674,
+        "operations_per_second": 118.24563957142435
+      }
+    },
+    {
+      "operation": "memory_record vector through shard + WAL/fdatasync (brute-force regime)",
+      "implementation": "sqring-shard + sqring-persist + exact index",
+      "run": 1,
+      "summary": {
+        "samples": 10000,
+        "mean_ns": 326802121.6134,
+        "p50_ns": 325487057,
+        "p95_ns": 571676303,
+        "p99_ns": 593518215,
+        "p99_9_ns": 607891548,
+        "max_ns": 1531439895,
+        "elapsed_ns": 3268023923566,
+        "operations_per_second": 3.0599531196479757
+      }
+    },
+    {
+      "operation": "memory_record vector through shard + WAL/fdatasync (brute-force regime)",
+      "implementation": "sqring-shard + sqring-persist + exact index",
+      "run": 2,
+      "summary": {
+        "samples": 10000,
+        "mean_ns": 328551772.242,
+        "p50_ns": 322466076,
+        "p95_ns": 572019084,
+        "p99_ns": 593115027,
+        "p99_9_ns": 602329130,
+        "max_ns": 1564209986,
+        "elapsed_ns": 3285520125013,
+        "operations_per_second": 3.0436581178940223
+      }
+    },
+    {
+      "operation": "memory_record vector through shard + WAL/fdatasync (brute-force regime)",
+      "implementation": "sqring-shard + sqring-persist + exact index",
+      "run": 3,
+      "summary": {
+        "samples": 10000,
+        "mean_ns": 325822399.7387,
+        "p50_ns": 323434486,
+        "p95_ns": 570439175,
+        "p99_ns": 594478052,
+        "p99_9_ns": 602371367,
+        "max_ns": 1560338260,
+        "elapsed_ns": 3258226478168,
+        "operations_per_second": 3.069154359589727
+      }
+    }
+  ],
+  "variance": [
+    {
+      "operation": "memory_record plain through shard + WAL/fdatasync",
+      "runs": 3,
+      "maximum_relative_spread_percent": 15.676354481873044,
+      "high_variance": true
+    },
+    {
+      "operation": "memory_record vector through shard + WAL/fdatasync (brute-force regime)",
+      "runs": 3,
+      "maximum_relative_spread_percent": 0.9368368410945652,
+      "high_variance": false
+    }
+  ]
+}

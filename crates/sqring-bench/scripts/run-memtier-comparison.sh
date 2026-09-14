@@ -77,9 +77,12 @@ for image in "$MEMTIER_IMAGE" "$REDIS_IMAGE" "$DRAGONFLY_IMAGE"; do
   docker pull "$image"
 done
 
-memtier_version=$(docker run --rm "$MEMTIER_IMAGE" --version 2>&1 | head -1)
-redis_version=$(docker run --rm "$REDIS_IMAGE" redis-server --version 2>&1 | head -1)
-dragonfly_version=$(docker run --rm "$DRAGONFLY_IMAGE" --version 2>&1 | head -1)
+memtier_version=$(docker run --rm "$MEMTIER_IMAGE" --version 2>&1)
+redis_version=$(docker run --rm "$REDIS_IMAGE" redis-server --version 2>&1)
+dragonfly_version=$(docker run --rm "$DRAGONFLY_IMAGE" --version 2>&1)
+IFS=$'\n' read -r memtier_version _ <<<"$memtier_version"
+IFS=$'\n' read -r redis_version _ <<<"$redis_version"
+IFS=$'\n' read -r dragonfly_version _ <<<"$dragonfly_version"
 
 jq -n \
   --arg recorded_at "$(date --iso-8601=seconds)" \

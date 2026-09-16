@@ -2,11 +2,6 @@ name: Native memory characterization
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - codex/setup-goal-sequence
-    paths:
-      - .github/workflows/native-memory-benchmark.yml
 
 permissions:
   contents: read

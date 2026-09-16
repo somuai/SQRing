@@ -158,9 +158,7 @@ not representative of the production Linux path.
 
 These rows are absolute SQRing operation costs. They are not directly
 comparable to Redis/Dragonfly throughput because the operations, durability,
-indexing, routing, and protocol work are different. Results will be inserted
-here only after the fixed suite finishes; partial or reduced-sample results are
-not substituted.
+indexing, routing, and protocol work are different.
 
 **Incomplete execution, 2026-09-14:** [run 34812970689](https://github.com/somuai/SQRing/actions/runs/34812970689)
 at `c078038` was cancelled by the configured five-hour job limit; GitHub's
@@ -182,25 +180,46 @@ The original five-hour execution budget was insufficient. Remaining work needs
 separate bounded jobs with the same workload and sample counts; no performance
 parameters were tuned and no retry was launched for this failed execution.
 
-Continuation plan: preserve the six completed trials above. Run retrieval,
-hot-cache, and gateway-miss conditions in separate jobs, with three consecutive
-trials per job. Run ANN-write trials 1, 2, and 3 sequentially in separate jobs,
-each with a six-hour budget and its own full fixture, warmup, and sample count.
-This changes execution placement only. Each ANN trial gets a fresh hosted VM;
-its three-run spread therefore includes between-runner variability, not just
-within-host variability. Preserve per-artifact hardware and source provenance,
-and do not describe a single-trial artifact as a completed three-trial condition.
-The earlier interrupted ANN attempt remains disclosed and is not a completed
-sample set. If one full ANN trial still exceeds six hours, report that limit
-without reducing samples. The persistent path exports/imports a validation copy
-before committing each mutation (`PersistentMemory::commit_with_checkpoint_threshold`),
-so ANN-active writes include rebuilding that validation index; this is existing
-production behavior, not an extra operation inserted by the benchmark.
+**Bounded continuation, 2026-09-14:** [run 34859220932](https://github.com/somuai/SQRing/actions/runs/34859220932)
+at `9f4d800` preserved the original workload and sample counts while placing
+the remaining conditions in independent jobs. The compact committed evidence is
+[`native-memory-2026-09-14-continuation.json`](../crates/sqring-bench/results/native-memory-2026-09-14-continuation.json).
+Its three completed artifacts all match the source commit and harness SHA-256
+`d5e0938c0e8487f39b3586ebd5e1e4f81fbb1fe9a3351c93c68cab5267f7879b`.
+Each has three runs of 10,000 measured operations after 1,000 warmups. The
+individual GitHub-hosted VMs differ (as recorded in the artifact), so their
+variance includes host variation as well as execution variation.
+
+| Completed row | Run | p50 | p95 | p99 | p99.9 | Throughput | Maximum spread / status |
+|---|---:|---:|---:|---:|---:|---:|---|
+| HNSW retrieve, k=10, 5,000 records | 1 | 3.466 ms | 3.623 ms | 3.789 ms | 6.785 ms | 288.638 ops/s | 49.754%; high variance |
+|  | 2 | 3.692 ms | 3.933 ms | 4.500 ms | 9.909 ms | 268.959 ops/s |  |
+|  | 3 | 3.688 ms | 3.946 ms | 4.802 ms | 10.161 ms | 267.820 ops/s |  |
+| Tool-cache hot-tier HIT | 1 | 23.163 us | 41.647 us | 51.356 us | 161.051 us | 37,031.759 ops/s | 72.624%; high variance |
+|  | 2 | 39.794 us | 46.797 us | 64.501 us | 135.523 us | 26,255.950 ops/s |  |
+|  | 3 | 39.985 us | 48.390 us | 62.127 us | 112.791 us | 25,820.931 ops/s |  |
+| Gateway cache MISS + real Everything upstream + write | 1 | 201.049 ms | 201.214 ms | 201.544 ms | 202.258 ms | 4.974 ops/s | 0.261%; not high variance |
+|  | 2 | 201.054 ms | 201.199 ms | 201.541 ms | 202.623 ms | 4.974 ops/s |  |
+|  | 3 | 201.041 ms | 201.215 ms | 201.546 ms | 202.095 ms | 4.974 ops/s |  |
+
+The continuation's ANN-write trial is deliberately **not** represented as a
+latency row. It populated all 5,000 vectors at 20:36:08 UTC, then was cancelled
+at the configured six-hour limit at 21:00:04 UTC without reaching a warmup or
+producing a measured sample (`completed_rows: 0`). The preserved checkpoint is
+artifact `10368393424`; it matches the same source commit and harness hash.
+This is a measured execution-limit finding under the fixed reference path, not
+a reduced-sample result. The production persistent path exports/imports a
+validation copy before each mutation
+(`PersistentMemory::commit_with_checkpoint_threshold`), so ANN-active writes
+also rebuild that validation index. No further ANN trial was launched, no
+sample count was reduced, and the complete six-condition native suite is **not
+claimed**.
+
 The continuation harness logs fixture and warmup boundaries outside sample
-timers. Its variance calculation retains fractional throughput instead of
-rounding ops/s to an integer (which could hide variation for slow operations).
-Existing raw latency and throughput results remain unchanged; final combined
-variance is recomputed from the recorded unrounded values.
+timers and retains fractional throughput in variance calculations. The original
+six rows remain in the earlier checkpoint without alteration. Across both
+artifacts, 15 of the planned 18 trial rows completed; the three ANN-write rows
+remain unavailable because trial 1 could not complete within the fixed cap.
 
 ### Predetermined timing-correction protocol (2026-09-13)
 

@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "status": "partial_complete",
+  "run_url": "https://github.com/somuai/SQRing/actions/runs/34859220932",
+  "source_commit": "9f4d80078b83f94b28ebf0f0f4269ab5f135f257",
+  "harness_sha256": "d5e0938c0e8487f39b3586ebd5e1e4f81fbb1fe9a3351c93c68cab5267f7879b",
+  "protocol": {
+    "runs_per_completed_condition": 3,
+    "warmup_operations_per_run": 1000,
+    "measured_operations_per_run": 10000,
+    "percentile_definition": "nearest-rank over integer nanoseconds",
+    "vector_dimensions": 1536,
+    "semantic_records": 5000,
+    "semantic_k": 10,
+    "gateway_upstream": "@modelcontextprotocol/server-everything 2026.7.4 over stdio",
+    "gateway_miss_duration_seconds": 0.2,
+    "variance_threshold_percent": 10.0
+  },
+  "completed_artifacts": [
+    {
+      "artifact_id": 10354099381,
+      "operation": "memory_retrieve semantic k=10, 1536d, 5000 records",
+      "implementation": "sqring-shard + USearch HNSW + exact rerank",
+      "host": "Linux 6.17.0-1022-azure; AMD EPYC 9V45; x86_64; 2 logical CPUs",
+      "runs": [
+        {"run": 1, "p50_ns": 3465696, "p95_ns": 3623151, "p99_ns": 3789085, "p99_9_ns": 6785234, "operations_per_second": 288.6380332169503},
+        {"run": 2, "p50_ns": 3692367, "p95_ns": 3932518, "p99_ns": 4500423, "p99_9_ns": 9909253, "operations_per_second": 268.95920159352994},
+        {"run": 3, "p50_ns": 3687747, "p95_ns": 3945877, "p99_ns": 4801878, "p99_9_ns": 10161147, "operations_per_second": 267.8202186342486}
+      ],
+      "maximum_relative_spread_percent": 49.7538183649967,
+      "high_variance": true
+    },
+    {
+      "artifact_id": 10353952994,
+      "operation": "memory_tool_call_cache_get hot-tier HIT",
+      "implementation": "sqring-shard + mini-moka hot tier",
+      "host": "Linux 6.17.0-1022-azure; AMD EPYC 7763; x86_64; 2 logical CPUs",
+      "runs": [
+        {"run": 1, "p50_ns": 23163, "p95_ns": 41647, "p99_ns": 51356, "p99_9_ns": 161051, "operations_per_second": 37031.75946269494},
+        {"run": 2, "p50_ns": 39794, "p95_ns": 46797, "p99_ns": 64501, "p99_9_ns": 135523, "operations_per_second": 26255.95009058959},
+        {"run": 3, "p50_ns": 39985, "p95_ns": 48390, "p99_ns": 62127, "p99_9_ns": 112791, "operations_per_second": 25820.930524779018}
+      ],
+      "maximum_relative_spread_percent": 72.62444415662911,
+      "high_variance": true
+    },
+    {
+      "artifact_id": 10359476315,
+      "operation": "memory_tool_call_cache_get MISS + Everything upstream + cache write",
+      "implementation": "sqring-gateway + @modelcontextprotocol/server-everything",
+      "host": "Linux 6.17.0-1022-azure; AMD EPYC 9V74; x86_64; 2 logical CPUs",
+      "runs": [
+        {"run": 1, "p50_ns": 201048668, "p95_ns": 201213888, "p99_ns": 201544076, "p99_9_ns": 202258091, "operations_per_second": 4.9737488375741705},
+        {"run": 2, "p50_ns": 201054226, "p95_ns": 201198816, "p99_ns": 201540754, "p99_9_ns": 202623029, "operations_per_second": 4.973712900186144},
+        {"run": 3, "p50_ns": 201040565, "p95_ns": 201215482, "p99_ns": 201546203, "p99_9_ns": 202095382, "operations_per_second": 4.973965175347372}
+      ],
+      "maximum_relative_spread_percent": 0.2610881034382072,
+      "high_variance": false
+    }
+  ],
+  "incomplete_artifact": {
+    "artifact_id": 10368393424,
+    "operation": "memory_record vector/HNSW",
+    "execution_scope": {"operation": "ann-write", "trial": 1},
+    "completed_rows": 0,
+    "expected_rows": 1,
+    "last_logged_boundary": "fixture ann-write-agent: 5000/5000 vectors populated",
+    "termination": "cancelled at the configured six-hour GitHub Actions job limit before warmup completed; no measured samples",
+    "no_reduced_sample_retry": true
+  }
+}

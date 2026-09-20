@@ -1,0 +1,9 @@
+# Layer this file as a Codex profile named `sqring-before` (see RUNBOOK.md).
+[mcp_servers.everything]
+command = "node"
+args = [
+  "/Users/soumyajitghosh/Downloads/SQRing/tests/fixtures/mcp-everything/node_modules/@modelcontextprotocol/server-everything/dist/index.js",
+  "stdio",
+]
+startup_timeout_sec = 10
+tool_timeout_sec = 30

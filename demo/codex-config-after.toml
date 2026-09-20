@@ -1,0 +1,19 @@
+# Layer this file as a Codex profile named `sqring-after` (see RUNBOOK.md).
+[mcp_servers.everything]
+command = "/Users/soumyajitghosh/Downloads/SQRing/target/debug/iouring-mcp-redis"
+args = [
+  "--gateway-upstream-stdio",
+  "node",
+  "--gateway-upstream-arg",
+  "/Users/soumyajitghosh/Downloads/SQRing/tests/fixtures/mcp-everything/node_modules/@modelcontextprotocol/server-everything/dist/index.js",
+  "--gateway-upstream-arg",
+  "stdio",
+  "--gateway-agent-id",
+  "demo-cache-agent",
+  "--gateway-cache-tool",
+  "trigger-long-running-operation=60000",
+  "--native-memory-dir",
+  "/tmp/sqring-demo-native-state",
+]
+startup_timeout_sec = 10
+tool_timeout_sec = 30

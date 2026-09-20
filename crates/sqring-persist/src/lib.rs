@@ -409,7 +409,8 @@ impl PersistentMemory {
         // making it durable. This ensures invalid requests never enter the WAL.
         self.store.purge_expired_at(now);
         let image = self.store.export_image_at(now);
-        let mut preflight = MemoryStore::from_image(self.config.clone(), image, now)?;
+        let mut preflight =
+            MemoryStore::from_image_for_validation(self.config.clone(), image, now)?;
         let expected = apply_operation(&mut preflight, &operation)?;
         let operation_bytes = serde_json::to_vec(&operation)?;
         if operation_bytes.len() > MAX_FRAME_PAYLOAD {
@@ -1041,6 +1042,19 @@ mod tests {
         }
     }
 
+    fn ann_vector(seed: u64) -> Vec<f32> {
+        let mut state = seed ^ 0x9e37_79b9_7f4a_7c15;
+        (0..4)
+            .map(|_| {
+                state ^= state >> 12;
+                state ^= state << 25;
+                state ^= state >> 27;
+                let bits = state.wrapping_mul(0x2545_f491_4f6c_dd1d);
+                ((bits >> 40) as f32) / ((1_u32 << 24) as f32) * 2.0 - 1.0
+            })
+            .collect()
+    }
+
     fn key(name: &str) -> ToolCallCacheKey {
         ToolCallCacheKey::new("agent-a", name, json!({"n": 1}))
     }
@@ -1241,6 +1255,65 @@ mod tests {
             .unwrap();
         assert_eq!(recovered.store().export_image_at(instant(14)), expected);
         assert_eq!(recovered.last_sequence(), 8);
+    }
+
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
+    async fn persistent_write_keeps_active_ann_and_indexes_new_record() {
+        const ANN_ACTIVATION_RECORDS: usize = 1_001;
+        let config = MemoryStoreConfig {
+            max_records: ANN_ACTIVATION_RECORDS + 2,
+            max_cache_entries: 8,
+            max_vector_dimensions: 4,
+            max_retrieve_limit: 10,
+            hot_tier: None,
+        };
+        let shard_id = 71;
+        let directory = tempfile::tempdir().unwrap();
+        let mut source = MemoryStore::new(config.clone()).unwrap();
+        for index in 0..ANN_ACTIVATION_RECORDS {
+            let mut record = RecordInput::new("ann-agent", "fixture");
+            record.vector = Some(ann_vector(index as u64));
+            source.record_at(record, instant(1)).unwrap();
+        }
+        assert!(source.ann_index_active("ann-agent"));
+
+        let snapshot = encode_snapshot(
+            shard_id,
+            &SnapshotPayload {
+                sequence: ANN_ACTIVATION_RECORDS as u64,
+                image: source.export_image_at(instant(2)),
+            },
+        )
+        .unwrap();
+        let (write_result, _) =
+            fs::write(snapshot_path(directory.path(), shard_id), snapshot).await;
+        write_result.unwrap();
+
+        let mut persistent =
+            PersistentMemory::recover(config, directory.path(), shard_id, instant(2))
+                .await
+                .unwrap();
+        assert!(persistent.store().ann_index_active("ann-agent"));
+        let new_vector = ann_vector(50_000);
+        let mut new_input = RecordInput::new("ann-agent", "incremental");
+        new_input.vector = Some(new_vector.clone());
+        let added = persistent.record_at(new_input, instant(3)).await.unwrap();
+
+        assert!(persistent.store().ann_index_active("ann-agent"));
+        assert_eq!(
+            persistent
+                .retrieve("ann-agent", Some(&new_vector), 1)
+                .unwrap()[0]
+                .record
+                .id,
+            added.id
+        );
+        assert_eq!(
+            persistent.last_sequence(),
+            ANN_ACTIVATION_RECORDS as u64 + 1
+        );
     }
 
     #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]

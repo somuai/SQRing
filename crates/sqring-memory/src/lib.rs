@@ -240,6 +240,7 @@ pub struct MemoryStore {
     ann_indexes: HashMap<String, AnnIndex>,
     cache: HashMap<String, CacheEntry>,
     hot_tier: Option<HotTier>,
+    maintain_ann_indexes: bool,
     _single_threaded: PhantomData<Rc<()>>,
 }
 
@@ -258,6 +259,7 @@ impl MemoryStore {
             ann_indexes: HashMap::new(),
             cache: HashMap::new(),
             hot_tier,
+            maintain_ann_indexes: true,
             _single_threaded: PhantomData,
         })
     }
@@ -305,6 +307,29 @@ impl MemoryStore {
         image: MemoryStoreImage,
         now: OffsetDateTime,
     ) -> Result<Self, MemoryError> {
+        Self::from_image_with_ann_maintenance(config, image, now, true)
+    }
+
+    /// Reconstructs and validates authoritative state without materializing
+    /// rebuildable ANN acceleration state.
+    ///
+    /// This is the persistence preflight seam: callers may validate and apply
+    /// mutations to the returned copy, but must never use it as an
+    /// authoritative serving store.
+    pub fn from_image_for_validation(
+        config: MemoryStoreConfig,
+        image: MemoryStoreImage,
+        now: OffsetDateTime,
+    ) -> Result<Self, MemoryError> {
+        Self::from_image_with_ann_maintenance(config, image, now, false)
+    }
+
+    fn from_image_with_ann_maintenance(
+        config: MemoryStoreConfig,
+        image: MemoryStoreImage,
+        now: OffsetDateTime,
+        maintain_ann_indexes: bool,
+    ) -> Result<Self, MemoryError> {
         validate_config(&config)?;
         if image.format_version != MemoryStoreImage::FORMAT_VERSION {
             return Err(MemoryError::InvalidInput(
@@ -316,6 +341,7 @@ impl MemoryStore {
         }
 
         let mut store = Self::new(config)?;
+        store.maintain_ann_indexes = maintain_ann_indexes;
         store.next_record_id = image.next_record_id;
         for stored in image.records {
             let record = stored.record;
@@ -396,7 +422,9 @@ impl MemoryStore {
             );
         }
 
-        store.rebuild_all_ann_indexes();
+        if store.maintain_ann_indexes {
+            store.rebuild_all_ann_indexes();
+        }
 
         Ok(store)
     }
@@ -797,6 +825,9 @@ impl MemoryStore {
     }
 
     fn refresh_ann_after_insert(&mut self, agent_id: &str, record_id: RecordId) {
+        if !self.maintain_ann_indexes {
+            return;
+        }
         let Some(vector) = self.embeddings.get(&record_id) else {
             return;
         };
@@ -2506,6 +2537,56 @@ mod tests {
         assert!(result
             .iter()
             .all(|entry| entry.record.id != oldest_id && entry.record.id != replacement.id));
+    }
+
+    #[test]
+    fn validation_image_copy_preserves_rules_without_maintaining_ann() {
+        let config = MemoryStoreConfig {
+            max_records: ANN_MIN_INDEXED_RECORDS + 2,
+            max_retrieve_limit: 10,
+            ..config()
+        };
+        let mut authoritative = MemoryStore::new(config.clone()).unwrap();
+        for index in 0..ANN_MIN_INDEXED_RECORDS {
+            authoritative
+                .record(input(
+                    "agent",
+                    "indexed",
+                    Some(ann_test_vector(index as u64 + 1)),
+                ))
+                .unwrap();
+        }
+        assert!(authoritative.ann_index_active("agent"));
+
+        let image = authoritative.export_image_at(instant(10));
+        let mut validation =
+            MemoryStore::from_image_for_validation(config, image, instant(10)).unwrap();
+        assert!(!validation.ann_index_active("agent"));
+
+        let added_vector = ann_test_vector(50_000);
+        let added = validation
+            .record(input(
+                "agent",
+                "validation-only",
+                Some(added_vector.clone()),
+            ))
+            .unwrap();
+        assert!(!validation.ann_index_active("agent"));
+        assert_eq!(
+            validation
+                .retrieve("agent", Some(&added_vector), 1)
+                .unwrap()[0]
+                .record
+                .id,
+            added.id
+        );
+        assert!(matches!(
+            validation.record(input("agent", "wrong dimensions", Some(vec![1.0, 2.0]))),
+            Err(MemoryError::EmbeddingDimensionMismatch {
+                expected: 4,
+                actual: 2
+            })
+        ));
     }
 
     proptest! {

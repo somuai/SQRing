@@ -1,0 +1,18 @@
+Command:
+SQRING_CHECKPOINT_QUEUE_SIZE=10000 SQRING_DIAGNOSTIC_TMPDIR='/Volumes/T7 Shield' cargo test --locked --release -p sqring-shard --no-default-features --features legacy-runtime --lib checkpoint_queues_only_its_own_shard -- --ignored --nocapture
+
+Platform: macOS, Apple M4 Pro, legacy driver, 2026-10-13. Ten predeclared trials, no retries. One persistent shard contained 10,000 dense 1,536-d records; a second shard served independent requests. Microseconds from the gated checkpoint test. The 10k condition was run separately from the earlier 1k condition.
+
+trial publication same_read same_write other_read other_write
+1 881882 881961 882910 36 1374
+2 731864 731909 733320 56 787
+3 702941 702979 704028 40 977
+4 698652 698690 699759 39 942
+5 718774 718805 719752 45 973
+6 755562 755584 756633 55 777
+7 766924 766958 767944 34 576
+8 806186 806226 807357 40 947
+9 773838 773884 774870 68 919
+10 756923 756960 758129 41 906
+
+The interpolated median / maximum of these ten samples: same-shard read 756,272 / 881,961 us; same-shard write 757,381 / 882,910 us; other-shard read 40.5 / 68 us; other-shard write 930.5 / 1,374 us. This is a descriptive ten-trial result, not a tail-percentile estimate. The test passed (1 passed, 0 failed). The 50k queue condition remains unmeasured.

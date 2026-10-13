@@ -201,7 +201,7 @@ fn default_max_records() -> usize {
     10_000
 }
 fn default_max_total_records() -> usize {
-    100_000
+    sqring_shard::DEFAULT_SERVER_MAX_TOTAL_RECORDS
 }
 fn default_max_total_bytes() -> usize {
     1024 * 1024 * 1024
@@ -499,6 +499,11 @@ pub struct AppMetrics {
     pub rate_limit_events: IntCounterVec,
     pub memory_byte_capacity_rejections: IntGauge,
     pub shard_ready: IntGaugeVec,
+    pub shard_queue_depth: IntGaugeVec,
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    pub allocator_in_use_bytes: IntGauge,
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    pub allocator_reserved_bytes: IntGauge,
     pub shard_processed: IntGaugeVec,
     pub shard_generation: IntGaugeVec,
     pub shard_restarts: IntGaugeVec,
@@ -528,6 +533,23 @@ impl AppMetrics {
         let shard_ready = IntGaugeVec::new(
             Opts::new("sqring_shard_ready", "Shard readiness"),
             &["shard"],
+        )?;
+        let shard_queue_depth = IntGaugeVec::new(
+            Opts::new(
+                "sqring_shard_queue_depth",
+                "Commands waiting in a shard queue",
+            ),
+            &["shard"],
+        )?;
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        let allocator_in_use_bytes = IntGauge::new(
+            "sqring_allocator_in_use_bytes",
+            "glibc mallinfo2 in-use bytes; excludes non-glibc allocations",
+        )?;
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        let allocator_reserved_bytes = IntGauge::new(
+            "sqring_allocator_reserved_bytes",
+            "glibc mallinfo2 arena plus mapped-heap bytes; not process RSS",
         )?;
         let shard_processed = IntGaugeVec::new(
             Opts::new("sqring_shard_processed", "Commands processed by a shard"),
@@ -584,6 +606,11 @@ impl AppMetrics {
         registry.register(Box::new(rate_limit_events.clone()))?;
         registry.register(Box::new(memory_byte_capacity_rejections.clone()))?;
         registry.register(Box::new(shard_ready.clone()))?;
+        registry.register(Box::new(shard_queue_depth.clone()))?;
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        registry.register(Box::new(allocator_in_use_bytes.clone()))?;
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        registry.register(Box::new(allocator_reserved_bytes.clone()))?;
         registry.register(Box::new(shard_processed.clone()))?;
         registry.register(Box::new(shard_generation.clone()))?;
         registry.register(Box::new(shard_restarts.clone()))?;
@@ -601,6 +628,11 @@ impl AppMetrics {
             rate_limit_events,
             memory_byte_capacity_rejections,
             shard_ready,
+            shard_queue_depth,
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            allocator_in_use_bytes,
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            allocator_reserved_bytes,
             shard_processed,
             shard_generation,
             shard_restarts,
@@ -612,6 +644,19 @@ impl AppMetrics {
     }
 
     pub fn encode(&self) -> Result<String, prometheus::Error> {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            // SAFETY: mallinfo2 returns process allocator counters without
+            // caller-owned pointers or ownership transfer.
+            let info = unsafe { libc::mallinfo2() };
+            self.allocator_in_use_bytes
+                .set(info.uordblks.min(i64::MAX as usize) as i64);
+            self.allocator_reserved_bytes.set(
+                info.arena
+                    .saturating_add(info.hblkhd)
+                    .min(i64::MAX as usize) as i64,
+            );
+        }
         self.memory_byte_capacity_rejections
             .set(sqring_memory::byte_capacity_rejections_total().min(i64::MAX as u64) as i64);
         let operations = monoio::utils::runtime_operation_stats();
@@ -973,6 +1018,13 @@ mod tests {
 
     #[test]
     fn config_exposes_native_memory_process_budgets() {
+        let defaults: DeploymentConfig = serde_json::from_slice(br#"{"version":1}"#).unwrap();
+        defaults.validate().unwrap();
+        assert_eq!(defaults.memory.max_total_records, 1_000);
+        assert_eq!(
+            defaults.memory.max_total_records,
+            sqring_shard::DEFAULT_SERVER_MAX_TOTAL_RECORDS
+        );
         let config: DeploymentConfig = serde_json::from_slice(
             br#"{"version":1,"shard_count":4,"memory":{"max_agents":12,"max_total_records":100}}"#,
         )
@@ -992,6 +1044,7 @@ mod tests {
         let metrics = AppMetrics::new().unwrap();
         metrics.connections.set(2);
         metrics.shard_ready.with_label_values(&["0"]).set(1);
+        metrics.shard_queue_depth.with_label_values(&["0"]).set(2);
         metrics.shard_generation.with_label_values(&["0"]).set(1);
         metrics.shard_restarts.with_label_values(&["0"]).set(0);
         sqring_persist::persistence_metrics()
@@ -1014,12 +1067,20 @@ mod tests {
         for name in [
             "sqring_connections",
             "sqring_shard_ready",
+            "sqring_shard_queue_depth",
             "sqring_shard_generation",
             "sqring_shard_restarts",
             "sqring_request_latency_seconds",
             "sqring_wal_write_latency_seconds",
             "sqring_snapshot_duration_seconds",
             "sqring_runtime_operations",
+        ] {
+            assert!(body.contains(name), "missing metric family {name}");
+        }
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        for name in [
+            "sqring_allocator_in_use_bytes",
+            "sqring_allocator_reserved_bytes",
         ] {
             assert!(body.contains(name), "missing metric family {name}");
         }

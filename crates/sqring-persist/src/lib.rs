@@ -33,6 +33,22 @@ pub const MAX_SNAPSHOT_PAYLOAD: usize = 512 * 1024 * 1024;
 const WAL_FIXED_BUFFER_SIZE: usize = 64 * 1024;
 const AUTO_CHECKPOINT_WAL_BYTES: u64 = 64 * 1024 * 1024;
 
+#[cfg(all(test, unix))]
+fn diagnostic_process_high_water_bytes() -> usize {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: getrusage initializes the output when it returns zero.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+        return 0;
+    }
+    // SAFETY: the successful call initialized the output above.
+    let units = usize::try_from(unsafe { usage.assume_init() }.ru_maxrss).unwrap_or(0);
+    if cfg!(target_os = "macos") {
+        units
+    } else {
+        units.saturating_mul(1024)
+    }
+}
+
 static PERSISTENCE_METRICS: std::sync::OnceLock<PersistenceMetrics> = std::sync::OnceLock::new();
 
 #[derive(Clone)]
@@ -245,12 +261,46 @@ impl PersistentMemory {
         }
 
         let snapshot_path = snapshot_path(&directory, shard_id);
+        #[cfg(test)]
+        if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+            eprintln!(
+                "recovery_hwm stage=start bytes={}",
+                diagnostic_process_high_water_bytes()
+            );
+        }
+        let snapshot_read_started = Instant::now();
         let snapshot = read_optional_bounded(&snapshot_path, MAX_SNAPSHOT_FILE_BYTES).await?;
+        let snapshot_read_elapsed = snapshot_read_started.elapsed();
+        #[cfg(test)]
+        if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+            eprintln!(
+                "recovery_hwm stage=snapshot_read bytes={}",
+                diagnostic_process_high_water_bytes()
+            );
+        }
+        let snapshot_decode_started = Instant::now();
         let (mut store, snapshot_sequence, has_snapshot) = match snapshot {
             Some(bytes) => {
                 let payload = decode_snapshot(&bytes, shard_id)?;
+                #[cfg(test)]
+                if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+                    eprintln!(
+                        "recovery_hwm stage=snapshot_decode bytes={}",
+                        diagnostic_process_high_water_bytes()
+                    );
+                }
+                if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+                    eprintln!(
+                        "recovery_stage snapshot_read_us={} snapshot_decode_us={}",
+                        snapshot_read_elapsed.as_micros(),
+                        snapshot_decode_started.elapsed().as_micros()
+                    );
+                }
                 (
-                    MemoryStore::from_image_with_capacity_limits(
+                    // This temporary store exists only to validate and replay
+                    // the WAL. Its derived ANN graph would be discarded by the
+                    // final time-cut import below, so do not build it twice.
+                    MemoryStore::from_image_for_validation_with_capacity_limits(
                         config.clone(),
                         payload.image,
                         now,
@@ -266,11 +316,21 @@ impl PersistentMemory {
                 false,
             ),
         };
+        let first_import_elapsed = snapshot_decode_started.elapsed();
+        #[cfg(test)]
+        if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+            eprintln!(
+                "recovery_hwm stage=validation_import bytes={}",
+                diagnostic_process_high_water_bytes()
+            );
+        }
 
         let path = wal_path(&directory, shard_id);
+        let wal_read_started = Instant::now();
         let bytes = read_optional_bounded(&path, MAX_WAL_FILE_BYTES)
             .await?
             .unwrap_or_default();
+        let wal_read_elapsed = wal_read_started.elapsed();
         let first_sequence = wal_first_sequence(&bytes)?.unwrap_or_else(|| {
             snapshot_sequence
                 .checked_add(1)
@@ -285,27 +345,73 @@ impl PersistentMemory {
         if first_sequence > snapshot_sequence.saturating_add(1) {
             return Err(corrupt(0, "WAL starts after the snapshot replay boundary"));
         }
+        let wal_decode_started = Instant::now();
         let replay = decode_wal(&bytes, shard_id, first_sequence)?;
+        let wal_decode_elapsed = wal_decode_started.elapsed();
+        let wal_apply_started = Instant::now();
+        let mut applied_frames = 0usize;
         for frame in &replay.frames {
             if frame.sequence > snapshot_sequence {
                 apply_operation(&mut store, &frame.operation)?;
+                applied_frames += 1;
             }
+        }
+        let wal_apply_elapsed = wal_apply_started.elapsed();
+        #[cfg(test)]
+        if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+            eprintln!(
+                "recovery_hwm stage=wal_apply bytes={}",
+                diagnostic_process_high_water_bytes()
+            );
         }
         // Replay uses the original operation timestamps to reproduce absolute
         // expiries. Re-importing at recovery time removes entries whose
         // deadline passed while the process was down and rebuilds hot state.
+        let export_started = Instant::now();
         let recovered_image = store.export_image_at(now);
+        let export_elapsed = export_started.elapsed();
+        #[cfg(test)]
+        if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+            eprintln!(
+                "recovery_hwm stage=image_export bytes={}",
+                diagnostic_process_high_water_bytes()
+            );
+        }
         let last_sequence = replay
             .frames
             .last()
             .map_or(snapshot_sequence, |frame| frame.sequence);
+        let capacity_started = Instant::now();
         ensure_snapshot_capacity(last_sequence, &recovered_image)?;
+        let capacity_elapsed = capacity_started.elapsed();
+        let second_import_started = Instant::now();
         store = MemoryStore::from_image_with_capacity_limits(
             config.clone(),
             recovered_image,
             now,
             capacity_limits,
         )?;
+        let second_import_elapsed = second_import_started.elapsed();
+        #[cfg(test)]
+        if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+            eprintln!(
+                "recovery_hwm stage=serving_ann_import bytes={}",
+                diagnostic_process_high_water_bytes()
+            );
+        }
+        if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+            eprintln!(
+                "recovery_stage first_import_total_us={} wal_read_us={} wal_decode_us={} wal_apply_us={} wal_applied_frames={} export_us={} capacity_check_us={} second_import_us={}",
+                first_import_elapsed.as_micros(),
+                wal_read_elapsed.as_micros(),
+                wal_decode_elapsed.as_micros(),
+                wal_apply_elapsed.as_micros(),
+                applied_frames,
+                export_elapsed.as_micros(),
+                capacity_elapsed.as_micros(),
+                second_import_elapsed.as_micros()
+            );
+        }
         if replay.discarded_tail {
             rewrite_file_atomically(&path, &bytes[..replay.valid_len], true).await?;
         }
@@ -555,10 +661,21 @@ impl PersistentMemory {
             sequence: plan.sequence,
             image: plan.image,
         };
+        let encode_started = Instant::now();
         let bytes = encode_snapshot(self.wal.shard_id, &payload)?;
+        let encode_us = encode_started.elapsed().as_micros();
         let path = snapshot_path(&self.directory, self.wal.shard_id);
+        let publish_io_started = Instant::now();
         rewrite_file_atomically(&path, &bytes, true).await?;
+        let publish_io_us = publish_io_started.elapsed().as_micros();
+        let compact_started = Instant::now();
         self.wal.compact_after(plan.sequence).await?;
+        if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+            eprintln!(
+                "checkpoint_stage encode_us={encode_us} publish_io_us={publish_io_us} wal_compact_us={} total_us={}",
+                compact_started.elapsed().as_micros(), snapshot_started.elapsed().as_micros()
+            );
+        }
         self.published_snapshot_sequence = Some(plan.sequence);
         persistence_metrics()
             .snapshot_duration
@@ -752,20 +869,31 @@ pub fn decode_wal(
 }
 
 fn encode_snapshot(shard_id: u32, payload: &SnapshotPayload) -> Result<Vec<u8>, PersistError> {
+    let serialize_started = Instant::now();
     let body = serde_json::to_vec(payload)?;
+    let serialize_us = serialize_started.elapsed().as_micros();
     if body.len() > MAX_SNAPSHOT_PAYLOAD {
         return Err(PersistError::SnapshotCapacityExceeded {
             actual: body.len(),
             limit: MAX_SNAPSHOT_PAYLOAD,
         });
     }
-    encode_frame_with_limit(
+    let frame_started = Instant::now();
+    let result = encode_frame_with_limit(
         SNAPSHOT_MAGIC,
         shard_id,
         payload.sequence,
         &body,
         MAX_SNAPSHOT_PAYLOAD,
-    )
+    );
+    if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+        eprintln!(
+            "checkpoint_encode serialize_us={serialize_us} frame_crc_us={} body_bytes={}",
+            frame_started.elapsed().as_micros(),
+            body.len()
+        );
+    }
+    result
 }
 
 fn ensure_snapshot_capacity(sequence: u64, image: &MemoryStoreImage) -> Result<(), PersistError> {
@@ -835,8 +963,15 @@ fn decode_snapshot(bytes: &[u8], expected_shard: u32) -> Result<SnapshotPayload,
             "snapshot checksum mismatch".to_owned(),
         ));
     }
+    let parse_started = Instant::now();
     let payload: SnapshotPayload =
         serde_json::from_slice(&bytes[HEADER_LEN..HEADER_LEN + payload_len])?;
+    if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+        eprintln!(
+            "recovery_snapshot_parse_us={} payload_bytes={payload_len}",
+            parse_started.elapsed().as_micros()
+        );
+    }
     if payload.sequence != sequence {
         return Err(PersistError::CorruptSnapshot(
             "snapshot sequence does not match its header".to_owned(),
@@ -1070,6 +1205,7 @@ async fn rewrite_file_atomically(
     bytes: &[u8],
     sync_parent: bool,
 ) -> Result<(), PersistError> {
+    let total_started = Instant::now();
     let temporary = path.with_extension("tmp");
     let file = OpenOptions::new()
         .write(true)
@@ -1077,13 +1213,26 @@ async fn rewrite_file_atomically(
         .truncate(true)
         .open(&temporary)
         .await?;
+    let write_started = Instant::now();
     let (result, _) = file.write_all_at(bytes.to_vec(), 0).await;
     result?;
+    let write_us = write_started.elapsed().as_micros();
+    let sync_started = Instant::now();
     file.sync_all().await?;
     file.close().await?;
+    let sync_us = sync_started.elapsed().as_micros();
+    let rename_started = Instant::now();
     fs::rename(&temporary, path).await?;
+    let rename_us = rename_started.elapsed().as_micros();
+    let parent_started = Instant::now();
     if sync_parent {
         sync_parent_directory(path).await?;
+    }
+    if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+        eprintln!(
+            "atomic_rewrite path={} write_us={write_us} file_sync_close_us={sync_us} rename_us={rename_us} parent_sync_us={} total_us={}",
+            path.display(), parent_started.elapsed().as_micros(), total_started.elapsed().as_micros()
+        );
     }
     Ok(())
 }
@@ -1561,6 +1710,112 @@ mod tests {
             recovered.retrieve("agent-9999", None, 10).unwrap().len(),
             10
         );
+        assert!(recovered.record_delete("agent-0", 1, now).await.unwrap());
+        let replacement = recovered
+            .record_at(RecordInput::new("agent-0", "replacement"), now)
+            .await
+            .unwrap();
+        assert_eq!(recovered.store().record_count(), 100_000);
+        let plan = recovered.begin_snapshot(now);
+        recovered.publish_snapshot(plan).await.unwrap();
+        assert!(recovered.record_delete("agent-0", 2, now).await.unwrap());
+        let tail = recovered
+            .record_at(RecordInput::new("agent-0", "wal tail"), now)
+            .await
+            .unwrap();
+        drop(recovered);
+        let mut replayed = PersistentMemory::recover_with_capacity_limits(
+            MemoryStoreConfig {
+                max_records: 10_000,
+                max_cache_entries: 10_000,
+                max_vector_dimensions: 1_536,
+                max_retrieve_limit: 10,
+                hot_tier: None,
+            },
+            MemoryCapacityLimits::default(),
+            directory.path(),
+            92,
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed.store().record_count(), 100_000);
+        let agent_zero = replayed.retrieve("agent-0", None, 10).unwrap();
+        assert!(agent_zero
+            .iter()
+            .any(|entry| entry.record.id == replacement.id));
+        assert!(agent_zero.iter().any(|entry| entry.record.id == tail.id));
+    }
+
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
+    #[ignore = "separate-process recovery high-water diagnostic; requires SQRING_RECOVERY_FIXTURE_DIR and SQRING_RECOVERY_FIXTURE_MODE"]
+    async fn recovery_stage_high_water_in_fresh_process() {
+        let directory = PathBuf::from(std::env::var("SQRING_RECOVERY_FIXTURE_DIR").unwrap());
+        let size = std::env::var("SQRING_RECOVERY_FIXTURE_SIZE")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        assert!(size == 10_000 || size == 50_000);
+        let mode = std::env::var("SQRING_RECOVERY_FIXTURE_MODE").unwrap();
+        let now = instant(1);
+        let shard_id = 94;
+        let limits = MemoryCapacityLimits {
+            max_total_bytes: 4 * 1024 * 1024 * 1024,
+            ..MemoryCapacityLimits::default()
+        };
+        let config = MemoryStoreConfig {
+            max_records: size + 1_001,
+            max_cache_entries: 8,
+            max_vector_dimensions: 1_536,
+            max_retrieve_limit: 10,
+            hot_tier: None,
+        };
+        if mode == "seed" {
+            std::fs::create_dir_all(&directory).unwrap();
+            assert!(!snapshot_path(&directory, shard_id).exists());
+            assert!(!wal_path(&directory, shard_id).exists());
+            let image = ann_diagnostic_image_with_precision(size, now, size == 50_000);
+            let bytes = encode_snapshot(shard_id, &SnapshotPayload { sequence: 0, image }).unwrap();
+            std::fs::write(snapshot_path(&directory, shard_id), &bytes).unwrap();
+            let mut wal = Vec::new();
+            for offset in 1..=1_000_u64 {
+                let mut input = RecordInput::new("ann-timing-agent", "replay tail");
+                input.vector = Some(vec![0.5; 1_536]);
+                wal.extend_from_slice(
+                    &encode_wal_frame(&WalFrame {
+                        shard_id,
+                        sequence: offset,
+                        operation: WalOperation::Record {
+                            expected_id: size as u64 + offset,
+                            input,
+                            created_at: now,
+                        },
+                    })
+                    .unwrap(),
+                );
+            }
+            std::fs::write(wal_path(&directory, shard_id), &wal).unwrap();
+            println!(
+                "recovery_fixture records={size} snapshot_bytes={} wal_bytes={} path={}",
+                bytes.len(),
+                wal.len(),
+                directory.display()
+            );
+        } else {
+            assert_eq!(mode, "recover");
+            assert!(snapshot_path(&directory, shard_id).is_file());
+            assert!(wal_path(&directory, shard_id).is_file());
+            let started = Instant::now();
+            let recovered = PersistentMemory::recover_with_capacity_limits(
+                config, limits, &directory, shard_id, now,
+            )
+            .await
+            .unwrap();
+            assert_eq!(recovered.store().record_count(), size + 1_000);
+            println!("recovery_fresh_process records={size} tail_frames=1000 total_us={} final_hwm_bytes={}", started.elapsed().as_micros(), diagnostic_process_high_water_bytes());
+        }
     }
 
     #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
@@ -1587,8 +1842,28 @@ mod tests {
                 * 1024
         }
 
+        fn process_high_water_bytes() -> usize {
+            let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+            // SAFETY: getrusage initializes the output on a zero return code.
+            let status = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+            assert_eq!(status, 0);
+            // SAFETY: status zero confirms the output was initialized.
+            let usage = unsafe { usage.assume_init() };
+            let units = usize::try_from(usage.ru_maxrss).unwrap();
+            if cfg!(target_os = "macos") {
+                units
+            } else {
+                units * 1024
+            }
+        }
+
         let now = instant(1);
         for (size, compact) in [(1_000, false), (10_000, false), (50_000, true)] {
+            if let Ok(selected) = std::env::var("SQRING_CHECKPOINT_DIAGNOSTIC_SIZE") {
+                if selected.parse::<usize>().unwrap() != size {
+                    continue;
+                }
+            }
             let directory = match std::env::var("SQRING_DIAGNOSTIC_TMPDIR") {
                 Ok(path) => tempfile::Builder::new()
                     .prefix("sqring-checkpoint-")
@@ -1601,7 +1876,7 @@ mod tests {
             let seed_bytes = seed.len();
             std::fs::write(snapshot_path(directory.path(), 93), seed).unwrap();
             let config = MemoryStoreConfig {
-                max_records: size + 2,
+                max_records: size + 1_002,
                 max_cache_entries: 8,
                 max_vector_dimensions: 1_536,
                 max_retrieve_limit: 10,
@@ -1624,6 +1899,8 @@ mod tests {
             extra.vector = Some(vec![0.5; 1_536]);
             store.record_at(extra, now).await.unwrap();
             let rss_before_bytes = rss_bytes();
+            let hwm_before_bytes = process_high_water_bytes();
+            let accounted_bytes = store.store().accounted_memory_bytes();
             let sampling = Arc::new(AtomicBool::new(true));
             let sampled_peak = Arc::new(AtomicUsize::new(rss_before_bytes));
             let sampling_thread = {
@@ -1645,11 +1922,12 @@ mod tests {
             sampling.store(false, Ordering::Release);
             sampling_thread.join().unwrap();
             let rss_after_bytes = rss_bytes();
+            let hwm_after_bytes = process_high_water_bytes();
             let rss_sampled_peak_bytes = sampled_peak.load(Ordering::Relaxed).max(rss_after_bytes);
             drop(store);
             let recovery_started = Instant::now();
             let recovered = PersistentMemory::recover_with_capacity_limits(
-                config,
+                config.clone(),
                 limits,
                 directory.path(),
                 93,
@@ -1660,9 +1938,78 @@ mod tests {
             let recovery_us = recovery_started.elapsed().as_micros();
             assert_eq!(recovered.store().record_count(), size + 1);
             println!(
-                "checkpoint_cost records={size} compact_two_decimals={compact} seed_file_bytes={seed_bytes} capture_us={capture_us} publish_us={publish_us} recovery_us={recovery_us} rss_before_bytes={rss_before_bytes} rss_sampled_peak_bytes={rss_sampled_peak_bytes} rss_after_bytes={rss_after_bytes}"
+                "checkpoint_cost records={size} compact_two_decimals={compact} seed_file_bytes={seed_bytes} capture_us={capture_us} publish_us={publish_us} recovery_us={recovery_us} rss_before_bytes={rss_before_bytes} rss_sampled_peak_bytes={rss_sampled_peak_bytes} rss_after_bytes={rss_after_bytes} hwm_before_bytes={hwm_before_bytes} hwm_after_bytes={hwm_after_bytes} accounted_bytes={accounted_bytes}"
             );
+
+            if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+                let mut recovered = recovered;
+                for tail_index in 0..1_000 {
+                    let mut input =
+                        RecordInput::new("ann-timing-agent", format!("wal tail {tail_index}"));
+                    input.vector = Some(vec![0.5; 1_536]);
+                    recovered.record_at(input, now).await.unwrap();
+                }
+                drop(recovered);
+                let tail_recovery_started = Instant::now();
+                let replayed = PersistentMemory::recover_with_capacity_limits(
+                    config,
+                    limits,
+                    directory.path(),
+                    93,
+                    now,
+                )
+                .await
+                .unwrap();
+                assert_eq!(replayed.store().record_count(), size + 1_001);
+                println!(
+                    "recovery_with_wal_tail records={size} tail_frames=1000 recovery_us={}",
+                    tail_recovery_started.elapsed().as_micros()
+                );
+            }
         }
+    }
+
+    #[test]
+    #[ignore = "10k binary-vector format feasibility diagnostic; not a production format"]
+    fn binary_vector_prototype_size_and_encoding_cost_at_10k() {
+        let image = ann_diagnostic_image_with_precision(10_000, instant(1), false);
+        let json_started = Instant::now();
+        let json = encode_snapshot(
+            93,
+            &SnapshotPayload {
+                sequence: 0,
+                image: image.clone(),
+            },
+        )
+        .unwrap();
+        let json_encode_us = json_started.elapsed().as_micros();
+
+        let prototype_started = Instant::now();
+        let records = image
+            .records
+            .iter()
+            .map(|stored| &stored.record)
+            .collect::<Vec<_>>();
+        let skeleton =
+            serde_json::to_vec(&(image.format_version, image.next_record_id, records)).unwrap();
+        let mut vectors = Vec::with_capacity(10_000 * (4 + 1_536 * 4));
+        for stored in &image.records {
+            let vector = stored.vector.as_ref().unwrap();
+            vectors.extend_from_slice(&(vector.len() as u32).to_le_bytes());
+            for value in vector {
+                vectors.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let prototype_encode_us = prototype_started.elapsed().as_micros();
+        println!(
+            "binary_vector_prototype records=10000 json_framed_bytes={} json_encode_us={} skeleton_json_bytes={} raw_vector_bytes={} prototype_total_bytes={} prototype_encode_us={}",
+            json.len(),
+            json_encode_us,
+            skeleton.len(),
+            vectors.len(),
+            skeleton.len() + vectors.len(),
+            prototype_encode_us
+        );
     }
 
     #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]

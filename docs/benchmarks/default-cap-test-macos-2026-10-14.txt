@@ -1,0 +1,19 @@
+Platform: macOS / Apple M4 Pro / aarch64; test explicitly uses Monoio legacy.
+Source is uncommitted follow-up; this is a behavior test, not an RTO measurement.
+An initial build failed because the new getrusage instrumentation referenced
+Mac libc outside test configuration. Restricting that instrumentation to unit
+tests fixed the compilation error; it was not a test flake.
+
+$ cargo test --locked --offline --test default_capacity_recovery -- --nocapture
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.12s
+     Running tests/default_capacity_recovery.rs (target/debug/deps/default_capacity_recovery-0369532d6045a8e3)
+
+running 1 test
+test default_server_dense_record_cap_snapshots_recovers_and_replays ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.35s
+
+Assertions: fill 1,000 dense vector records; extra-agent write rejected without
+WAL sequence advance; snapshot at cap; delete/replace in WAL tail; recovery at
+cap; deleted ID absent, replacement ID present, exact vector retrieval works.
+The total test duration includes all writes and setup; it is not recovery time.

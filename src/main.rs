@@ -172,9 +172,20 @@ async fn run_configured(config: production::DeploymentConfig) -> Result<(), Stri
             return false;
         }
         health_shards.as_ref().is_none_or(|shards| {
-            (0..shards.shard_count()).all(|index| {
+            let mut all_ready = true;
+            for index in 0..shards.shard_count() {
                 let label = index.to_string();
-                match shards.snapshot(sqring_shard::ShardId(index)) {
+                let shard = sqring_shard::ShardId(index);
+                health_metrics
+                    .shard_queue_depth
+                    .with_label_values(&[&label])
+                    .set(
+                        shards
+                            .queue_depth(shard)
+                            .unwrap_or(0)
+                            .min(i64::MAX as usize) as i64,
+                    );
+                let ready = match shards.snapshot(shard) {
                     Ok(snapshot) => {
                         health_metrics
                             .shard_ready
@@ -201,8 +212,10 @@ async fn run_configured(config: production::DeploymentConfig) -> Result<(), Stri
                             .set(0);
                         false
                     }
-                }
-            })
+                };
+                all_ready &= ready;
+            }
+            all_ready
         })
     });
     let control = production::HttpControl::new(metrics.clone(), admission.clone(), readiness);

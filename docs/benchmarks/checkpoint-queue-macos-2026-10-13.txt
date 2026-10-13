@@ -1,0 +1,20 @@
+Command:
+SQRING_DIAGNOSTIC_TMPDIR='/Volumes/T7 Shield' cargo test --locked --release -p sqring-shard --no-default-features --features legacy-runtime --lib checkpoint_queues_only_its_own_shard -- --ignored --nocapture
+
+Platform: macOS, legacy driver; one persistent target shard with 1,000 dense 1,536-d records and one independent persistent shard. Ten predeclared trials, no retries. Reads/writes were enqueued when the target shard entered a gated checkpoint handler; the gate was released immediately before timing. Microseconds, not percentile claims.
+
+trial publication same_read same_write other_read other_write
+1 87109 87127 87873 30 1270
+2 55721 55745 56500 48 835
+3 56845 56861 57570 26 698
+4 56568 56586 57286 42 781
+5 57961 57977 58605 64 603
+6 54547 54567 55476 38 753
+7 54869 54885 55509 24 519
+8 54298 54315 54954 29 541
+9 61300 61318 61976 52 582
+10 62022 62039 62980 38 750
+
+Result: test passed (1 passed, 0 failed). Same-shard read and write completion includes the checkpoint publication. Other-shard operations completed while the target checkpoint was in flight. This is a 1,000-record diagnostic only; it does not characterize 10,000 or 50,000-record queueing.
+
+For these ten samples, the interpolated median (mean of sorted positions 5 and 6) and maximum are: same-shard read 56,723.5 / 87,127 us; same-shard write 57,428 / 87,873 us; other-shard read 38 / 64 us; other-shard write 724 / 1,270 us. These are descriptive statistics for the declared ten trials, not tail-percentile estimates.

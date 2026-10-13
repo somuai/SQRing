@@ -58,6 +58,8 @@ struct Protocol {
     sample_interval_seconds: u64,
     percentile_definition: &'static str,
     fd_steady_allowance: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    persistent_write_interval_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -77,6 +79,16 @@ struct ResourceSample {
     native_latency: LatencySummary,
     http_latency_samples_ns: Vec<u64>,
     native_latency_samples_ns: Vec<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    persistent_write_completed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    persistent_write_latency_samples_ns: Option<Vec<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_max_shard_queue_depth: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_allocator_in_use_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_allocator_reserved_bytes: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -85,6 +97,8 @@ struct SoakResult {
     material_latency_drift_observed: bool,
     exact_http_completed: u64,
     exact_native_completed: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exact_persistent_write_completed: Option<u64>,
     exact_errors: u64,
     server_rss_slope_kib_per_minute: f64,
     harness_rss_slope_kib_per_minute: f64,
@@ -99,15 +113,18 @@ struct SoakResult {
 struct Counters {
     http_completed: AtomicU64,
     native_completed: AtomicU64,
+    persistent_write_completed: AtomicU64,
     errors: AtomicU64,
     http_latencies: Mutex<Vec<u64>>,
     native_latencies: Mutex<Vec<u64>>,
+    persistent_write_latencies: Mutex<Vec<u64>>,
 }
 
 #[derive(Debug)]
 struct HttpResponse {
     status: u16,
     session_id: Option<String>,
+    rpc_ok: bool,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -161,6 +178,7 @@ async fn run_soak(
     let stop = Arc::new(AtomicBool::new(false));
     let counters = Arc::new(Counters::default());
     let native = start_native_worker(stop.clone(), counters.clone());
+    let persistent_mode = std::env::var_os("SQRING_SOAK_PERSISTENT_WRITES").is_some();
     let mut sessions = Vec::with_capacity(workers);
     for worker in 0..workers {
         let response = post(
@@ -181,6 +199,56 @@ async fn run_soak(
     }
 
     let mut tasks = JoinSet::new();
+    if persistent_mode {
+        let response = post(&address, INITIALIZE, None, "soak-persist").await?;
+        if response.status != 200 {
+            return Err("persistent writer initialization failed".into());
+        }
+        let session_id = response
+            .session_id
+            .ok_or("persistent writer initialization omitted session ID")?;
+        let address = address.clone();
+        let stop = stop.clone();
+        let counters = counters.clone();
+        tasks.spawn(async move {
+            let vector = vec![0.5_f32; 1_536];
+            let mut index = 0_u64;
+            while !stop.load(Ordering::Acquire) {
+                let body = json!({
+                    "jsonrpc": "2.0",
+                    "id": index + 1000,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "memory_record",
+                        "arguments": {
+                            "agent_id": "soak-persist",
+                            "content": format!("persistent soak record {index}"),
+                            "vector": vector,
+                        }
+                    }
+                })
+                .to_string();
+                let started = Instant::now();
+                match post(&address, &body, Some(&session_id), "soak-persist").await {
+                    Ok(response) if response.status == 200 && response.rpc_ok => {
+                        counters
+                            .persistent_write_completed
+                            .fetch_add(1, Ordering::Relaxed);
+                        counters
+                            .persistent_write_latencies
+                            .lock()
+                            .expect("persistent latency mutex is not poisoned")
+                            .push(nanos(started.elapsed()));
+                    }
+                    _ => {
+                        counters.errors.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                index += 1;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+    }
     for (worker, session_id) in sessions.into_iter().enumerate() {
         let address = address.clone();
         let stop = stop.clone();
@@ -217,6 +285,9 @@ async fn run_soak(
     tokio::time::sleep(Duration::from_secs(warmup_seconds)).await;
     counters.http_completed.store(0, Ordering::Release);
     counters.native_completed.store(0, Ordering::Release);
+    counters
+        .persistent_write_completed
+        .store(0, Ordering::Release);
     counters.errors.store(0, Ordering::Release);
     counters
         .http_latencies
@@ -228,6 +299,11 @@ async fn run_soak(
         .lock()
         .expect("native latency mutex is not poisoned")
         .clear();
+    counters
+        .persistent_write_latencies
+        .lock()
+        .expect("persistent latency mutex is not poisoned")
+        .clear();
 
     let measured_started = Instant::now();
     let mut samples = Vec::new();
@@ -236,7 +312,13 @@ async fn run_soak(
             Duration::from_secs(duration_seconds).saturating_sub(measured_started.elapsed());
         tokio::time::sleep(remaining.min(Duration::from_secs(SAMPLE_INTERVAL_SECONDS))).await;
         let elapsed = measured_started.elapsed().as_secs().min(duration_seconds);
-        samples.push(resource_sample(&address, server_pid, elapsed, &counters)?);
+        samples.push(resource_sample(
+            &address,
+            server_pid,
+            elapsed,
+            &counters,
+            persistent_mode,
+        )?);
     }
 
     stop.store(true, Ordering::Release);
@@ -245,9 +327,9 @@ async fn run_soak(
     }
     native.join().map_err(|_| "native soak worker panicked")??;
 
-    let result = evaluate(&samples, &counters, workers)?;
+    let result = evaluate(&samples, &counters, workers, persistent_mode)?;
     Ok(Artifact {
-        schema_version: 2,
+        schema_version: if persistent_mode { 3 } else { 2 },
         commit: command_output("git", &["rev-parse", "HEAD"]),
         hardware: Hardware {
             kernel: command_output("uname", &["-sr"]),
@@ -265,6 +347,7 @@ async fn run_soak(
             sample_interval_seconds: SAMPLE_INTERVAL_SECONDS,
             percentile_definition: "nearest-rank over each one-minute window",
             fd_steady_allowance: workers as i64 + 8,
+            persistent_write_interval_ms: persistent_mode.then_some(100),
         },
         samples,
         result,
@@ -330,10 +413,12 @@ fn resource_sample(
     server_pid: u32,
     elapsed_seconds: u64,
     counters: &Counters,
+    persistent_mode: bool,
 ) -> Result<ResourceSample, Box<dyn std::error::Error>> {
     let process_id = std::process::id();
     let http = take_latencies(&counters.http_latencies);
     let native = take_latencies(&counters.native_latencies);
+    let persistent = persistent_mode.then(|| take_latencies(&counters.persistent_write_latencies));
     Ok(ResourceSample {
         elapsed_seconds,
         server_rss_kib: rss_kib(server_pid)?,
@@ -350,6 +435,18 @@ fn resource_sample(
         native_latency: summarize(native.clone(), 60_000_000_000)?,
         http_latency_samples_ns: http,
         native_latency_samples_ns: native,
+        persistent_write_completed: persistent_mode
+            .then(|| counters.persistent_write_completed.load(Ordering::Acquire)),
+        persistent_write_latency_samples_ns: persistent,
+        server_max_shard_queue_depth: persistent_mode
+            .then(|| max_shard_queue_depth(address))
+            .flatten(),
+        server_allocator_in_use_bytes: persistent_mode
+            .then(|| scalar_metric(address, "sqring_allocator_in_use_bytes"))
+            .flatten(),
+        server_allocator_reserved_bytes: persistent_mode
+            .then(|| scalar_metric(address, "sqring_allocator_reserved_bytes"))
+            .flatten(),
     })
 }
 
@@ -361,6 +458,7 @@ fn evaluate(
     samples: &[ResourceSample],
     counters: &Counters,
     workers: usize,
+    persistent_mode: bool,
 ) -> Result<SoakResult, Box<dyn std::error::Error>> {
     let first = samples.first().ok_or("soak produced no resource samples")?;
     let last = samples.last().ok_or("soak produced no resource samples")?;
@@ -395,6 +493,8 @@ fn evaluate(
         material_latency_drift_observed: material_latency_drift,
         exact_http_completed: counters.http_completed.load(Ordering::Acquire),
         exact_native_completed: counters.native_completed.load(Ordering::Acquire),
+        exact_persistent_write_completed: persistent_mode
+            .then(|| counters.persistent_write_completed.load(Ordering::Acquire)),
         exact_errors,
         server_rss_slope_kib_per_minute: server_rss_slope,
         harness_rss_slope_kib_per_minute: harness_rss_slope,
@@ -465,9 +565,8 @@ async fn post(
 fn parse_response(bytes: &[u8]) -> io::Result<HttpResponse> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "response is not UTF-8"))?;
-    let headers = text
+    let (headers, body) = text
         .split_once("\r\n\r\n")
-        .map(|pair| pair.0)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "response lacks headers"))?;
     let status = headers
         .lines()
@@ -480,7 +579,19 @@ fn parse_response(bytes: &[u8]) -> io::Result<HttpResponse> {
         name.eq_ignore_ascii_case("mcp-session-id")
             .then(|| value.trim().to_owned())
     });
-    Ok(HttpResponse { status, session_id })
+    let rpc_ok = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .is_some_and(|value| {
+            value.get("error").is_none()
+                && value.get("result").is_some_and(|result| {
+                    result.get("isError").and_then(serde_json::Value::as_bool) != Some(true)
+                })
+        });
+    Ok(HttpResponse {
+        status,
+        session_id,
+        rpc_ok,
+    })
 }
 
 fn rss_kib(pid: u32) -> Result<u64, Box<dyn std::error::Error>> {
@@ -519,6 +630,50 @@ fn in_flight_requests(address: &str) -> Option<u64> {
     let body = String::from_utf8(output.stdout).ok()?;
     body.lines().find_map(|line| {
         line.strip_prefix("sqring_in_flight_requests ")?
+            .parse::<u64>()
+            .ok()
+    })
+}
+
+fn max_shard_queue_depth(address: &str) -> Option<u64> {
+    let url = format!("http://{address}/metrics");
+    let output = Command::new("curl")
+        .args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "2",
+            &url,
+        ])
+        .output()
+        .ok()?;
+    output.status.success().then_some(())?;
+    let body = String::from_utf8(output.stdout).ok()?;
+    body.lines()
+        .filter(|line| line.starts_with("sqring_shard_queue_depth{"))
+        .filter_map(|line| line.split_whitespace().last()?.parse::<u64>().ok())
+        .max()
+}
+
+fn scalar_metric(address: &str, name: &str) -> Option<u64> {
+    let url = format!("http://{address}/metrics");
+    let output = Command::new("curl")
+        .args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "2",
+            &url,
+        ])
+        .output()
+        .ok()?;
+    output.status.success().then_some(())?;
+    let body = String::from_utf8(output.stdout).ok()?;
+    body.lines().find_map(|line| {
+        line.strip_prefix(name)?
+            .strip_prefix(' ')?
             .parse::<u64>()
             .ok()
     })
@@ -582,6 +737,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn persistent_soak_requires_a_successful_json_rpc_tool_result() {
+        let ok = parse_response(b"HTTP/1.1 200 OK\r\nMcp-Session-Id: session\r\n\r\n{\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}")
+            .unwrap();
+        assert_eq!(ok.session_id.as_deref(), Some("session"));
+        assert!(ok.rpc_ok);
+        let error = parse_response(b"HTTP/1.1 200 OK\r\n\r\n{\"jsonrpc\":\"2.0\",\"result\":{\"isError\":true,\"content\":[]}}")
+            .unwrap();
+        assert!(!error.rpc_ok);
+        let malformed = parse_response(b"HTTP/1.1 200 OK\r\n\r\nnot-json").unwrap();
+        assert!(!malformed.rpc_ok);
+    }
+
+    #[test]
     fn least_squares_reports_exact_linear_growth() {
         let summary = summarize(vec![1], 1).unwrap();
         let samples = (1..=4)
@@ -601,6 +769,11 @@ mod tests {
                 native_latency: summary.clone(),
                 http_latency_samples_ns: vec![1],
                 native_latency_samples_ns: vec![1],
+                persistent_write_completed: None,
+                persistent_write_latency_samples_ns: None,
+                server_max_shard_queue_depth: None,
+                server_allocator_in_use_bytes: None,
+                server_allocator_reserved_bytes: None,
             })
             .collect::<Vec<_>>();
         assert!(

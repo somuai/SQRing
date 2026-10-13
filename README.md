@@ -64,6 +64,30 @@ SQRing has two kinds of state with deliberately different ownership rules:
        └──────────────────┘           └──────────────────────┘
 ```
 
+## Measured operational limits
+
+The server deployment and available-core constructors default to **1,000 total
+records per process**, partitioned across shards. The deployment example uses
+the same cap. Explicit library/deployment budgets can be larger; the reference
+store's library default remains 100,000. Set an explicit reviewed budget when
+reopening an existing larger persistent store: recovery fails closed if its
+state exceeds the configured quota, and does not silently discard records.
+
+| Boundary | Current behavior and evidence |
+|---|---|
+| Recovery target | Under 10 seconds is a small-store target, not a universal guarantee. Recorded conditions and their differing outcomes are in the [claims ledger](docs/claims-ledger.md). |
+| Larger recovery | Repeated diagnostic conditions at larger record counts gave materially different readiness times between invocations. Recovery still rebuilds ANN synchronously. The side-by-side observations, fixtures, and commands are in the [claims ledger](docs/claims-ledger.md); no stable recovery figure or worst-case bound is established. |
+| Checkpoint stall | Ten 10,000-record dense trials gave same-shard read median/max waits of 756 / 882 ms; other-shard reads were 40.5 / 68 us. Checkpointing still holds its shard owner. |
+| Snapshot format | Version 1 JSON, 512 MiB payload per shard file; exact pre-WAL size checks reject state exceeding it. Binary v2 is outside the current deadline scope. |
+| ANN readiness | Recovery rebuilds the derived index synchronously before readiness. Background recovery is outside the current deadline scope. The 1,000-record server cap is below the per-agent ANN activation threshold. |
+| Memory budget | Default 1 GiB of accounted logical bytes plus count limits; the calibrated 3x record charge is not a hard RSS or transient-allocation limit. |
+| Platform | All recovery/stall figures above are macOS 27 / Apple M4 Pro / aarch64 / Monoio legacy measurements. Linux io_uring verification remains pending for these edits. |
+
+Raw outputs, commands, run counts and condition differences are in the
+[claims ledger](docs/claims-ledger.md). The 50,000-record two-decimal vector
+fixture is a separate condition. No time-to-ready claim is made for maximum
+payloads, cache-filled stores, other dimensions or hardware.
+
 ## What's built
 
 Goals 1–11 are complete. The SHAs below are verified repository commits; links

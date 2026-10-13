@@ -68,6 +68,10 @@ pub struct ShardConfig {
     pub capacity_limits: MemoryCapacityLimits,
 }
 
+/// Conservative server/convenience-constructor process record budget. Explicit
+/// library budgets remain configurable; recovery time is workload-dependent.
+pub const DEFAULT_SERVER_MAX_TOTAL_RECORDS: usize = 1_000;
+
 impl ShardConfig {
     pub fn for_available_cores(
         queue_capacity: NonZeroUsize,
@@ -81,7 +85,10 @@ impl ShardConfig {
             shard_count: NonZeroUsize::new(count).expect("a checked core count is nonzero"),
             queue_capacity,
             memory,
-            capacity_limits: MemoryCapacityLimits::default(),
+            capacity_limits: MemoryCapacityLimits {
+                max_total_records: DEFAULT_SERVER_MAX_TOTAL_RECORDS,
+                ..MemoryCapacityLimits::default()
+            },
         })
     }
 }
@@ -481,6 +488,12 @@ impl ShardedMemory {
     pub fn snapshot(&self, shard: ShardId) -> Result<ShardSnapshot, ShardError> {
         self.endpoint(shard)
             .map(|endpoint| endpoint.status.snapshot())
+    }
+
+    /// Number of commands waiting in this shard's bounded admission queue.
+    /// The command currently executing on the owner thread is not included.
+    pub fn queue_depth(&self, shard: ShardId) -> Result<usize, ShardError> {
+        self.endpoint(shard).map(|endpoint| endpoint.sender.len())
     }
 
     /// Blocks until a ready shard reaches `generation`.
@@ -1036,6 +1049,14 @@ async fn run_generation(
 
 enum Command {
     #[cfg(test)]
+    DiagnosticSnapshot {
+        generation: u64,
+        now: OffsetDateTime,
+        entered: std::sync::mpsc::SyncSender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+        reply: Sender<Result<(u64, Duration), ShardError>>,
+    },
+    #[cfg(test)]
     DiagnosticRecord {
         generation: u64,
         input: RecordInput,
@@ -1114,6 +1135,8 @@ impl Command {
             Self::RecordThenPanic { generation, .. } => Some(*generation),
             #[cfg(test)]
             Self::DiagnosticRecord { generation, .. } => Some(*generation),
+            #[cfg(test)]
+            Self::DiagnosticSnapshot { generation, .. } => Some(*generation),
             Self::Shutdown => None,
         }
     }
@@ -1137,6 +1160,8 @@ impl Command {
             Self::RecordThenPanic { reply, .. } => drop(reply.send(Err(error()))),
             #[cfg(test)]
             Self::DiagnosticRecord { reply, .. } => drop(reply.send(Err(error()))),
+            #[cfg(test)]
+            Self::DiagnosticSnapshot { reply, .. } => drop(reply.send(Err(error()))),
             Self::Shutdown => {}
         }
     }
@@ -1149,6 +1174,26 @@ async fn dispatch(
     status: &ShardStatus,
 ) {
     match command {
+        #[cfg(test)]
+        Command::DiagnosticSnapshot {
+            now,
+            entered,
+            release,
+            reply,
+            ..
+        } => {
+            entered.send(()).unwrap();
+            release.recv_timeout(Duration::from_secs(5)).unwrap();
+            let started = Instant::now();
+            let ShardStore::Persistent(store) = store else {
+                panic!("diagnostic requires persistence")
+            };
+            let plan = store.begin_snapshot(now);
+            let sequence = plan.sequence();
+            let result = persist_or_restart(status.shard, store.publish_snapshot(plan).await)
+                .map(|()| (sequence, started.elapsed()));
+            reply_completed(status, &reply, result);
+        }
         #[cfg(test)]
         Command::DiagnosticRecord {
             input,
@@ -1612,6 +1657,142 @@ mod tests {
                         write_delay.as_secs_f64()*1e6, read_delay.as_secs_f64()*1e6);
                 }
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "checkpoint queue diagnostic; run explicitly in release mode"]
+    fn checkpoint_queues_only_its_own_shard() {
+        let fixture_records = std::env::var("SQRING_CHECKPOINT_QUEUE_SIZE")
+            .map(|value| value.parse::<usize>().expect("positive queue fixture size"))
+            .unwrap_or(1_000);
+        let directory = match std::env::var("SQRING_DIAGNOSTIC_TMPDIR") {
+            Ok(path) => tempfile::Builder::new()
+                .prefix("sqring-shard-checkpoint-")
+                .tempdir_in(path)
+                .unwrap(),
+            Err(_) => tempfile::tempdir().unwrap(),
+        };
+        let cfg = ShardConfig {
+            memory: MemoryStoreConfig {
+                max_records: fixture_records + 100,
+                max_vector_dimensions: 1_536,
+                max_retrieve_limit: 10,
+                hot_tier: None,
+                ..memory_config()
+            },
+            ..shard_config(2)
+        };
+        let memory = ShardedMemory::new_persistent(cfg, directory.path()).unwrap();
+        let agent_for = |shard| {
+            (0..100)
+                .map(|n| format!("checkpoint-agent-{n}"))
+                .find(|agent| memory.shard_for_agent(agent) == ShardId(shard))
+                .unwrap()
+        };
+        let target_agent = agent_for(0);
+        let other_agent = agent_for(1);
+        for n in 0..fixture_records {
+            let mut input = RecordInput::new(&target_agent, format!("fixture-{n}"));
+            input.vector = Some((0..1_536).map(|d| ((n + d) % 97) as f32 / 97.0).collect());
+            block_on(memory.record(input)).unwrap();
+        }
+        block_on(memory.record(RecordInput::new(&other_agent, "other known value"))).unwrap();
+        let target = &memory.inner.endpoints[0];
+        let other = &memory.inner.endpoints[1];
+        for trial in 0..10 {
+            let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+            let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+            let (snapshot_tx, snapshot_rx) = flume::bounded(1);
+            let (target_read_tx, target_read_rx) = flume::bounded(1);
+            let (target_write_tx, target_write_rx) = flume::bounded(1);
+            let (other_read_tx, other_read_rx) = flume::bounded(1);
+            let (other_write_tx, other_write_rx) = flume::bounded(1);
+            let target_generation = target.status.generation.load(Ordering::SeqCst);
+            let other_generation = other.status.generation.load(Ordering::SeqCst);
+            target
+                .sender
+                .send(Command::DiagnosticSnapshot {
+                    generation: target_generation,
+                    now: OffsetDateTime::now_utc(),
+                    entered: entered_tx,
+                    release: release_rx,
+                    reply: snapshot_tx,
+                })
+                .unwrap();
+            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            target
+                .sender
+                .send(Command::Retrieve {
+                    generation: target_generation,
+                    agent_id: target_agent.clone(),
+                    query_vector: None,
+                    limit: 1,
+                    reply: target_read_tx,
+                })
+                .unwrap();
+            target
+                .sender
+                .send(Command::Record {
+                    generation: target_generation,
+                    input: RecordInput::new(&target_agent, format!("target-tail-{trial}")),
+                    created_at: OffsetDateTime::now_utc(),
+                    reply: target_write_tx,
+                })
+                .unwrap();
+            assert_eq!(memory.queue_depth(ShardId(0)).unwrap(), 2);
+            assert_eq!(memory.queue_depth(ShardId(1)).unwrap(), 0);
+            let began = Instant::now();
+            release_tx.send(()).unwrap();
+            other
+                .sender
+                .send(Command::Retrieve {
+                    generation: other_generation,
+                    agent_id: other_agent.clone(),
+                    query_vector: None,
+                    limit: 1,
+                    reply: other_read_tx,
+                })
+                .unwrap();
+            other
+                .sender
+                .send(Command::Record {
+                    generation: other_generation,
+                    input: RecordInput::new(&other_agent, format!("other-tail-{trial}")),
+                    created_at: OffsetDateTime::now_utc(),
+                    reply: other_write_tx,
+                })
+                .unwrap();
+            let other_read = other_read_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            let other_read_us = began.elapsed().as_micros();
+            assert!(!other_read.is_empty());
+            other_write_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            let other_write_us = began.elapsed().as_micros();
+            let (_, publication) = snapshot_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            let target_read = target_read_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            let target_read_us = began.elapsed().as_micros();
+            assert!(!target_read.is_empty());
+            target_write_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            assert_eq!(memory.queue_depth(ShardId(0)).unwrap(), 0);
+            let target_write_us = began.elapsed().as_micros();
+            println!("checkpoint_queue baseline_records={} trial={} publication_us={} same_read_us={} same_write_us={} other_read_us={} other_write_us={}",
+                fixture_records, trial + 1, publication.as_micros(), target_read_us, target_write_us,
+                other_read_us, other_write_us);
         }
     }
 

@@ -1,0 +1,9 @@
+Command:
+cargo test --locked --release -p sqring-persist --no-default-features --features legacy-runtime --lib binary_vector_prototype_size_and_encoding_cost_at_10k -- --ignored --nocapture
+
+Output:
+binary_vector_prototype records=10000 json_framed_bytes=115090353 json_encode_us=707677 skeleton_json_bytes=1377799 raw_vector_bytes=61480000 prototype_total_bytes=62857799 prototype_encode_us=17640
+test tests::binary_vector_prototype_size_and_encoding_cost_at_10k ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out
+
+Platform: macOS, Apple M4 Pro, Monoio legacy build, 2026-10-13. One run. The prototype stores the record metadata skeleton as JSON plus a length-prefixed little-endian fp32 vector stream. It is NOT a recoverable snapshot format: it has no validated binary reader, header, CRC, atomic publication, or compatibility/version migration. The encoding timings compare in-memory serialization only and do not include file I/O or sync. They are feasibility evidence, not a production speed claim or a reason to change format-v1 without a full design and crash tests.

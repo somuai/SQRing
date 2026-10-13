@@ -271,6 +271,8 @@ async fn handle_controlled_connection(
                 plain_response(StatusCode::SERVICE_UNAVAILABLE, Some(b"not ready".to_vec()))
             }
         } else if path == METRICS_ENDPOINT {
+            // Refresh per-shard lifecycle and queue gauges at scrape time.
+            let _ = control.ready();
             match control.metrics.encode() {
                 Ok(body) => prometheus_response(body),
                 Err(_) => plain_response(StatusCode::INTERNAL_SERVER_ERROR, None),

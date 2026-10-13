@@ -1,0 +1,10 @@
+Command:
+SQRING_RECOVERY_DIAGNOSTIC=1 SQRING_DIAGNOSTIC_TMPDIR='/Volumes/T7 Shield' cargo test --locked --release -p sqring-persist --no-default-features --features legacy-runtime --lib checkpoint_and_recovery_cost_at_declared_sizes -- --ignored --nocapture
+
+Platform: macOS, legacy driver. Same fixtures as the prior recovery-stage diagnostic; 50,000 records use rounded two-decimal vectors. A 1,000-write WAL tail was applied after each snapshot. The changed path uses a no-ANN temporary import for WAL validation, then one final ANN build before readiness. This is not background indexing.
+
+records=1000 snapshot_only_recovery_us=539348 tail_recovery_us=5095215 tail_wal_apply_us=34191 final_ann_rebuild_us=4901479
+records=10000 snapshot_only_recovery_us=7015510 tail_recovery_us=11526425 tail_wal_apply_us=34382 final_ann_rebuild_us=10298001
+records=50000 compact_two_decimals=true snapshot_only_recovery_us=44165128 tail_recovery_us=49306470 tail_wal_apply_us=34913 final_ann_rebuild_us=44337292
+
+The three snapshot-only recovery times before the change were 949021, 12688727, and 82726410 us; with a 1,000-write tail they were 9917543, 21589004, and 92729023 us. The new run passed (1 passed, 0 failed). The 50,000-record snapshot-only reduction is 82.7 s to 44.2 s on this condition, but readiness is still delayed by the one remaining 39-44 s HNSW build. This optimization does not close the requested background-ANN recovery gate.

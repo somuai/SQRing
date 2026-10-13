@@ -1,0 +1,10 @@
+Command template (each N was a separate process):
+SQRING_CHECKPOINT_DIAGNOSTIC_SIZE=N SQRING_DIAGNOSTIC_TMPDIR='/Volumes/T7 Shield' cargo test --locked --release -p sqring-persist --no-default-features --features legacy-runtime --lib checkpoint_and_recovery_cost_at_declared_sizes -- --ignored --nocapture
+
+Platform: macOS, legacy driver. `hwm` is `getrusage(RUSAGE_SELF).ru_maxrss`, bytes on macOS. `rss` is a 10-ms sampled `ps` process RSS. The 50,000-record fixture rounds vectors to two decimals and is not the same condition as the dense rows. HWM before publication already includes snapshot import/recovery; thus HWM increase is only the increase over that prior process maximum, not checkpoint-specific allocation.
+
+records=1000 capture_us=530 publish_us=67748 recovery_us=976774 rss_before_bytes=57753600 rss_sampled_peak_bytes=76922880 rss_after_bytes=76922880 hwm_before_bytes=64077824 hwm_after_bytes=76955648 hwm_increase_bytes=12877824 accounted_bytes=38450103
+records=10000 capture_us=5274 publish_us=555757 recovery_us=13069883 rss_before_bytes=287670272 rss_sampled_peak_bytes=582238208 rss_after_bytes=582238208 hwm_before_bytes=581238784 hwm_after_bytes=582270976 hwm_increase_bytes=1032192 accounted_bytes=384185106
+records=50000 compact_two_decimals=true capture_us=29087 publish_us=2103518 recovery_us=83014365 rss_before_bytes=1276067840 rss_sampled_peak_bytes=2200977408 rss_after_bytes=1344913408 hwm_before_bytes=2021310464 hwm_after_bytes=2202304512 hwm_increase_bytes=180994048 accounted_bytes=1920905106
+
+All three runs passed. The 50,000-record process high-water peak (2.202 GB decimal) exceeded the store's accounted bytes (1.921 GB decimal), but process HWM includes runtime, allocator, and diagnostic overhead. This does not establish an exact per-store allocation or prove the 3x admission charge covers checkpoint transients. A store at its logical byte budget is therefore not yet proven safe against process-level memory peaks.

@@ -1,6 +1,9 @@
 name: Preflight Linux verification
 
 on:
+  push:
+    branches:
+      - codex/phase-a-recovery-checkpoint
   workflow_dispatch:
 
 permissions:
@@ -8,7 +11,7 @@ permissions:
 
 jobs:
   linux-drivers:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -22,6 +25,12 @@ jobs:
           uname -a
           lscpu
           rustc --version --verbose
+      - name: Require real io_uring setup and restricted submission
+        if: matrix.driver == 'io-uring-runtime'
+        run: >-
+          cargo test --locked --features goal7-security-test
+          --test goal7_security real_disallowed_nop_is_rejected_before_kernel_submission
+          -- --exact --nocapture --test-threads=1
       - name: Shards, 100-run chaos, and persistent recovery
         run: |
           cargo test --locked -p sqring-shard --no-default-features --features ${{ matrix.driver }} -- --nocapture
@@ -33,8 +42,12 @@ jobs:
           cargo test --locked --release -p sqring-persist --no-default-features --features ${{ matrix.driver }} --lib persistent_ann_writes_scale_at_100_1000_and_5000_records -- --ignored --nocapture
           SQRING_ANN_DIAGNOSTIC_SIZES=50000,100000 SQRING_ANN_DIAGNOSTIC_COMPACT=1 cargo test --locked --release -p sqring-persist --no-default-features --features ${{ matrix.driver }} --lib persistent_ann_writes_scale_at_100_1000_and_5000_records -- --ignored --nocapture
           cargo test --locked --release -p sqring-shard --no-default-features --features ${{ matrix.driver }} --lib same_shard_read_delay_during_persistent_write -- --ignored --nocapture
+      - name: Recovery stages and checkpoint queue isolation
+        run: |
+          SQRING_CHECKPOINT_DIAGNOSTIC_SIZE=10000 SQRING_RECOVERY_DIAGNOSTIC=1 cargo test --locked --release -p sqring-persist --no-default-features --features ${{ matrix.driver }} --lib checkpoint_and_recovery_cost_at_declared_sizes -- --ignored --nocapture
+          cargo test --locked --release -p sqring-shard --no-default-features --features ${{ matrix.driver }} --lib checkpoint_queues_only_its_own_shard -- --ignored --nocapture
   kernel-policy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4

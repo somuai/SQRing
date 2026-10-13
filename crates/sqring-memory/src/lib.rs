@@ -689,6 +689,7 @@ impl MemoryStore {
         let mut store = Self::new_with_capacity_limits(config, capacity_limits)?;
         store.maintain_ann_indexes = maintain_ann_indexes;
         store.next_record_id = image.next_record_id;
+        let record_import_started = StdInstant::now();
         for stored in image.records {
             let record = stored.record;
             let snapshot_entry_bytes = stored_record_json_len(&record, stored.vector.as_deref());
@@ -773,6 +774,7 @@ impl MemoryStore {
         for record_ids in store.agent_records.values_mut() {
             record_ids.sort_unstable();
         }
+        let record_import_elapsed = record_import_started.elapsed();
 
         for entry in image.cache {
             if entry.expires_at <= now {
@@ -821,8 +823,18 @@ impl MemoryStore {
             );
         }
 
+        let ann_rebuild_started = StdInstant::now();
         if store.maintain_ann_indexes {
             store.rebuild_all_ann_indexes();
+        }
+        if std::env::var_os("SQRING_RECOVERY_DIAGNOSTIC").is_some() {
+            eprintln!(
+                "memory_image_load records={} record_import_us={} ann_rebuild_us={} ann_enabled={}",
+                store.records.len(),
+                record_import_elapsed.as_micros(),
+                ann_rebuild_started.elapsed().as_micros(),
+                store.maintain_ann_indexes
+            );
         }
 
         Ok(store)

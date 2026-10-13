@@ -1,0 +1,61 @@
+Recorded 2026-10-14 IST; macOS 27 / Apple M4 Pro / aarch64 / Monoio legacy.
+Uncommitted diagnostic source. One invocation per condition; no replacement trials.
+Terminal excerpts copied from actual output. This is diagnostic evidence, not
+a stable benchmark, Linux evidence, or a worst-case bound.
+
+H1 command:
+SQRING_CHECKPOINT_DIAGNOSTIC_SIZE=10000 SQRING_RECOVERY_DIAGNOSTIC=1 SQRING_DIAGNOSTIC_TMPDIR='/Volumes/T7 Shield' cargo test --locked --offline --release -p sqring-persist --no-default-features --features legacy-runtime --lib checkpoint_and_recovery_cost_at_declared_sizes -- --ignored --nocapture
+
+checkpoint_encode serialize_us=597945 frame_crc_us=13117 body_bytes=115096631
+atomic_rewrite path=/Volumes/T7 Shield/sqring-checkpoint-YrDswM/shard-93.snapshot write_us=10873 file_sync_close_us=203233 rename_us=5605 parent_sync_us=2948 total_us=227326
+atomic_rewrite path=/Volumes/T7 Shield/sqring-checkpoint-YrDswM/shard-93.wal write_us=0 file_sync_close_us=594 rename_us=2237 parent_sync_us=823 total_us=5974
+checkpoint_stage encode_us=611075 publish_io_us=227341 wal_compact_us=6686 total_us=845106
+checkpoint_cost records=10000 compact_two_decimals=false seed_file_bytes=115090353 capture_us=8061 publish_us=856313 recovery_us=11634483 rss_before_bytes=340033536 rss_sampled_peak_bytes=518176768 rss_after_bytes=287997952 hwm_before_bytes=448331776 hwm_after_bytes=518193152 accounted_bytes=384185106
+recovery_with_wal_tail records=10000 tail_frames=1000 recovery_us=19124929
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 53.10s
+
+Fractions of the printed 845106-us checkpoint_stage total:
+serialization 70.754%; frame/copy/CRC 1.552%; file write 1.287%;
+file sync plus close 24.048%; rename 0.663%; parent sync 0.349%;
+WAL compaction 0.791%; remaining overhead about 0.556%.
+frame_crc includes frame allocation/copy, not only CRC; sync includes close.
+capture is outside publication. publish_us includes metrics/diagnostic overhead.
+
+50k command: same as above with SQRING_CHECKPOINT_DIAGNOSTIC_SIZE=50000.
+checkpoint_encode serialize_us=2089745 frame_crc_us=137046 body_bytes=422806486
+atomic_rewrite path=/Volumes/T7 Shield/sqring-checkpoint-6leUYd/shard-93.snapshot write_us=73787 file_sync_close_us=476800 rename_us=2838 parent_sync_us=3061 total_us=562292
+checkpoint_stage encode_us=2226805 publish_io_us=562303 wal_compact_us=6697 total_us=2795809
+memory_image_load records=51001 record_import_us=2149572 ann_rebuild_us=70876099 ann_enabled=true
+recovery_stage first_import_total_us=3450142 wal_read_us=800 wal_decode_us=19776 wal_apply_us=53811 wal_applied_frames=1000 export_us=33968 capacity_check_us=1272618 second_import_us=73033358
+recovery_with_wal_tail records=50000 tail_frames=1000 recovery_us=78344422
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 234.64s
+The 50k fixture uses two-decimal vectors. It created its own seed in-process,
+so its HWM is not used to attribute recovery memory to stages.
+
+Fresh-process 10k fixture commands (seed and recover are separate cargo runs):
+SQRING_RECOVERY_FIXTURE_DIR='/Volumes/T7 Shield/SQRing-phase-a-recovery-10k-20261013' SQRING_RECOVERY_FIXTURE_SIZE=10000 SQRING_RECOVERY_FIXTURE_MODE=seed cargo test --locked --offline --release -p sqring-persist --no-default-features --features legacy-runtime --lib recovery_stage_high_water_in_fresh_process -- --ignored --nocapture
+SQRING_RECOVERY_FIXTURE_DIR='/Volumes/T7 Shield/SQRing-phase-a-recovery-10k-20261013' SQRING_RECOVERY_FIXTURE_SIZE=10000 SQRING_RECOVERY_FIXTURE_MODE=recover SQRING_RECOVERY_DIAGNOSTIC=1 cargo test --locked --offline --release -p sqring-persist --no-default-features --features legacy-runtime --lib recovery_stage_high_water_in_fresh_process -- --ignored --nocapture
+
+recovery_fixture records=10000 snapshot_bytes=115090353 wal_bytes=6331000 path=/Volumes/T7 Shield/SQRing-phase-a-recovery-10k-20261013
+recovery_hwm stage=start bytes=3342336
+recovery_hwm stage=snapshot_read bytes=118505472
+recovery_snapshot_parse_us=261504 payload_bytes=115090323
+recovery_hwm stage=snapshot_decode bytes=202784768
+recovery_stage snapshot_read_us=15779 snapshot_decode_us=269333
+memory_image_load records=10000 record_import_us=637599 ann_rebuild_us=3 ann_enabled=false
+recovery_hwm stage=validation_import bytes=207339520
+recovery_hwm stage=wal_apply bytes=228589568
+recovery_hwm stage=image_export bytes=297959424
+memory_image_load records=11000 record_import_us=733390 ann_rebuild_us=16981485 ann_enabled=true
+recovery_hwm stage=serving_ann_import bytes=354648064
+recovery_stage first_import_total_us=907013 wal_read_us=1048 wal_decode_us=19269 wal_apply_us=53666 wal_applied_frames=1000 export_us=8829 capacity_check_us=314277 second_import_us=17724553
+recovery_fresh_process records=10000 tail_frames=1000 total_us=19047444 final_hwm_bytes=361938944
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 19.05s
+
+H2 supported: ANN consumes 16.981485 / 19.047444 seconds (~89.2%).
+H3 partly supported: read buffer, parse, replay and exported image raise HWM
+before ANN. Deltas do not measure all allocations or isolate simultaneous
+live objects. A fresh 50k recovery-only memory run was not performed before
+the user set S1 timebox to zero; no memory attribution claim is made at 50k.
+The SSD fixture remains available for reproducing this diagnostic; never stage
+it or the dataset/model checkpoints in Git.

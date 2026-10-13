@@ -35,6 +35,12 @@ SQRING_ANN_DIAGNOSTIC_SIZES=50000,100000 SQRING_ANN_DIAGNOSTIC_COMPACT=1 \
 cargo test --locked --release -p sqring-shard --no-default-features \
   --features io-uring-runtime --lib same_shard_read_delay_during_persistent_write \
   -- --ignored --nocapture
+SQRING_RECOVERY_DIAGNOSTIC=1 cargo test --locked --release -p sqring-persist \
+  --no-default-features --features io-uring-runtime --lib \
+  checkpoint_and_recovery_cost_at_declared_sizes -- --ignored --nocapture
+cargo test --locked --release -p sqring-shard --no-default-features \
+  --features io-uring-runtime --lib checkpoint_queues_only_its_own_shard \
+  -- --ignored --nocapture
 cargo test --locked --features goal7-security-test --test goal7_security -- --nocapture --test-threads=1
 cargo test --locked --features registered-buffers,goal7-security-test \
   --test goal7_security -- --nocapture --test-threads=1
@@ -48,4 +54,10 @@ SQRING_PERSIST_DIFF_CASES=2000 cargo test --locked -p sqring-persist \
   incremental_preview_matches_full_reconstruction -- --nocapture --test-threads=1
 cargo test --locked --release -p sqring-persist --no-default-features \
   --features legacy-runtime --lib default_record_cap_with_small_records_snapshots_and_recovers \
+  -- --ignored --nocapture
+SQRING_RECOVERY_DIAGNOSTIC=1 cargo test --locked --release -p sqring-persist \
+  --no-default-features --features legacy-runtime --lib \
+  checkpoint_and_recovery_cost_at_declared_sizes -- --ignored --nocapture
+cargo test --locked --release -p sqring-shard --no-default-features \
+  --features legacy-runtime --lib checkpoint_queues_only_its_own_shard \
   -- --ignored --nocapture

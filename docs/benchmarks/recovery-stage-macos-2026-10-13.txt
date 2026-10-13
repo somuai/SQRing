@@ -1,0 +1,15 @@
+Command:
+SQRING_RECOVERY_DIAGNOSTIC=1 SQRING_DIAGNOSTIC_TMPDIR='/Volumes/T7 Shield' cargo test --locked --release -p sqring-persist --no-default-features --features legacy-runtime --lib checkpoint_and_recovery_cost_at_declared_sizes -- --ignored --nocapture
+
+Platform: macOS, legacy driver. The 50,000-record fixture rounds vectors to two decimals and is a separate condition. Times below are microseconds from the instrumented run. The WAL-tail condition adds 1,000 post-snapshot vector writes. This is diagnostic output, not a production performance claim.
+
+records=1000 snapshot_read_us=737 snapshot_decode_us=16195 first_import_total_us=474227 first_record_import_us=37988 first_ann_rebuild_us=420024 wal_read_us=569 wal_decode_us=12201 wal_apply_us=4489267 wal_applied_frames=1000 export_us=1339 capacity_check_us=29530 second_import_us=4908460 second_record_import_us=56934 second_ann_rebuild_us=4851158 recovery_with_wal_tail_us=9917543
+records=10000 snapshot_read_us=25998 snapshot_decode_us=168148 first_import_total_us=6360639 first_record_import_us=391046 first_ann_rebuild_us=5799113 wal_read_us=676 wal_decode_us=12365 wal_apply_us=4400009 wal_applied_frames=1000 export_us=2761 capacity_check_us=183418 second_import_us=10601708 second_record_import_us=410572 second_ann_rebuild_us=10188656 recovery_with_wal_tail_us=21589004
+records=50000 compact_two_decimals=true snapshot_read_us=395574 snapshot_decode_us=814432 first_import_total_us=41546903 first_record_import_us=1418208 first_ann_rebuild_us=39314239 wal_read_us=10513 wal_decode_us=12627 wal_apply_us=4557295 wal_applied_frames=1000 export_us=25484 capacity_check_us=820102 second_import_us=45359117 second_record_import_us=1386039 second_ann_rebuild_us=43966626 recovery_with_wal_tail_us=92729023
+
+Snapshot-only recovery from the same run:
+records=1000 recovery_us=949021
+records=10000 recovery_us=12688727
+records=50000 compact_two_decimals=true recovery_us=82726410
+
+Result: test passed (1 passed, 0 failed). Snapshot import and post-replay image re-import both rebuild HNSW; at 50,000 records those builds took 39.3 and 44.0 seconds. The 1,000-frame WAL tail added 4.4-4.6 seconds of operation application. JSON decoding and record import were not the dominant terms. `first_import_total_us` includes snapshot decode and the first store import, so it is not an independent additive component.

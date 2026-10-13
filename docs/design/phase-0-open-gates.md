@@ -1,5 +1,17 @@
 # Phase 0 open-gate design
 
+## 2026-10-14 deadline revision
+
+Code freezes Oct 20 at 23:59 IST. The user cut binary snapshot v2 and background
+ANN recovery and set S1's performance timebox to zero. Keep synchronous recovery
+and checkpoint stall as measured limits. The server's default process record
+cap is 1,000; explicit larger budgets are retained. The dense full-cap snapshot/
+recover/WAL-replay test passed locally; it asserts recovered state, not an RTO.
+The sub-10-second target is workload-scoped and Linux remains unverified.
+See `deadline-cap-defaults.md`, `../plan/MASTER-PLAN.md` and the new raw diagnostic
+artifact. S0 requires a human git push for Linux CI; S2 requires a human protocol
+commit before new measurements. Those gates have not been executed by the agent.
+
 ## Scope
 
 This note covers only the release/evidence gates in Mission Phase 0. It does
@@ -181,3 +193,38 @@ The prior Goal 11 soak sends HTTP
 `tools/list` and uses a separate in-memory native worker; its drift cannot be
 caused directly by persistent preflight. A 30-minute same-shape Linux rerun
 has not occurred, so the drift status remains unresolved.
+
+## Recovery/checkpoint follow-up after local checkpoint `ea94ca0`
+
+The additional stage diagnostic with 1,000 post-snapshot WAL writes confirmed
+that recovery rebuilt the same derived ANN graph twice. The first graph was
+discarded by the final time-cut import. Replaying the WAL into a
+validation-only store removed that rebuild and its per-write ANN maintenance.
+On this macOS legacy run, 50,000 compact-vector snapshot-only recovery fell
+from 82.7 s to 44.2 s, and the 1,000-frame-tail condition from 92.7 s to
+49.3 s. It remains above a proposed 10 s target and does **not** serve exact
+search during the remaining synchronous rebuild. Background ANN construction
+and its write-reconciliation rule remain open, not verified.
+
+At 1,000 dense records, 10/10 checkpoint queue trials showed same-shard read
+completion at 54–87 ms and other-shard reads at 24–64 us. A separate
+50,000-record process `ru_maxrss` run reached 2,202,304,512 bytes during
+publication versus 2,021,310,464 bytes before it; the latter already includes
+recovery's own peak, so this is not the entire checkpoint allocation. The
+configured 100,000-small-record cap now has an explicit local test of
+snapshot publication and subsequent WAL replay, which passed. Dense records
+remain constrained by the exact pre-WAL per-shard 512 MiB format check.
+
+The follow-up exposes a per-shard queue-depth gauge and, on GNU/Linux builds,
+glibc `mallinfo2` in-use/reserved gauges. The Phase A Linux soak script now
+configures persistence and an additional 1,536-d `memory_record` writer while
+retaining the original `tools/list` lane. No Linux soak has run, so no drift
+or allocator result may be claimed. Streaming/cooperative checkpoints, binary
+vector measurement, a recovery-time-based default cap, Linux forced-driver
+and 50/50 crash evidence on this source, and the exact-commit CI gates remain
+open. Do not start Phase B on this local-only result.
+
+Raw macOS evidence: [`recovery-stage`](../benchmarks/recovery-stage-macos-2026-10-13.txt),
+[`single-build recovery`](../benchmarks/recovery-single-build-macos-2026-10-13.txt),
+[`checkpoint queue`](../benchmarks/checkpoint-queue-macos-2026-10-13.txt), and
+[`process high-water`](../benchmarks/checkpoint-highwater-macos-2026-10-13.txt).

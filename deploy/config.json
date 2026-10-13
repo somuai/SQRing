@@ -17,7 +17,7 @@
   },
   "memory": {
     "max_agents": 10000,
-    "max_total_records": 100000,
+    "max_total_records": 1000,
     "max_total_bytes": 1073741824,
     "max_records_per_agent": 10000,
     "max_cache_entries": 10000,

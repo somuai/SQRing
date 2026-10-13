@@ -1,0 +1,153 @@
+# Revised demonstration and measurement pre-registration
+
+Protocol dated 2026-10-14 IST. **Execution gate: this file must be committed
+before any new W2/W3 measurement.** Record that commit SHA in every raw
+artifact.
+Historical Goal 1–13/Phase A data remain historical and must not be recast as
+tests of these new hypotheses. Amendments are dated append-only entries before
+the affected measurement, with rationale; preserve the original decision.
+
+For every retrieval or scenario harness, set the process record, agent, and
+accounted-byte caps explicitly before the run. Record those values, the shard
+count, and the resulting per-shard quotas in the raw artifact. A run is invalid
+if any operation is rejected by a capacity limit or if retention evicts a
+record; fail the run and retain its raw errors rather than treating a shortened
+corpus or altered scenario as a valid sample. These are kill criteria for W3
+and E, including each direct/gateway arm where SQRing memory is used.
+
+Freeze: 2026-10-20 23:59 IST. Submission: Oct 29, time unspecified. No features
+after freeze. Dedicated Linux results require actual host access; otherwise
+mark pending and omit any io_uring advantage claim.
+
+## W2: one direct/gateway overhead condition
+
+Hypothesis: an uncached, legitimate MCP call through SQRing adds acceptable
+latency while preserving the response. Acceptance targets: median paired p50
+added latency <=250 us, median paired p99 added latency <=1 ms, zero malformed
+or mismatched successful results. These are proposed product targets, not
+observed results. Failure is a valid outcome and removes a low-overhead claim.
+
+One declared condition: scripted stdio client, release SQRing, the pinned
+independently built Everything server `2026.7.4`, its `echo` tool, a 256-ASCII-
+character input, one outstanding request, caching disabled. Initialization/
+discovery/process startup excluded and measured separately if recorded. Each
+operation starts just before serialization/write and stops at the correlated
+complete response; both paths construct input at the same timing boundary.
+Verify the real tool's argument schema before execution; record the exact JSON
+fixture and executable/version/hash. Unexpected schema changes require an
+amendment before measurement. No injected upstream delay in this condition.
+
+Ten paired trials, each path 1,000 excluded warmups and 300,000 measured calls;
+odd trials direct then gateway, even trials gateway then direct. Fixed values,
+no adaptive load/parameter search, no retries replacing failed trials. Retain
+all errors and incomplete trials. Record raw per-call durations, IDs, outcomes,
+host/kernel/CPU/arch/driver, toolchain, source/protocol SHA and CPU affinity.
+Use HdrHistogram plus raw samples; p50/p95/p99/p99.9, paired added-latency
+differences, median/IQR/CV across trials and paired bootstrap 95% CI (10,000
+resamples, seed 20261014). Investigate CV>5%; do not name a stable winner until
+the cause is resolved. Sequential latency cannot establish saturation capacity,
+an open-loop SLO, or end-to-end agent speedup. Profiling changes preserve this
+condition and all original trials; compare source revisions explicitly.
+
+Kill criteria: real echo semantics differ, correlation fails, upstream is not
+the pinned independent build, source differs mid-trial, host is not recorded,
+or errors are discarded. Stop/report rather than adjust targets. Commands and
+artifact names will be added by dated amendment once the harness exists; no
+imagined executable/flags are specified here.
+
+## W3: minimal retrieval comparison
+
+Use the same official LongMemEval release and existing Goal 12 v3 embedding
+cache/model/provenance, without re-answering or re-judging. Evaluate all 500
+questions; session relevance metrics apply to questions with annotated relevant
+sessions (historical manifest reports 470). Explicitly report the other 30
+unanswerable cases; do not count them as retrieval successes. If that actual
+denominator differs, stop and reconcile the release/provenance before running.
+No fact extraction, consolidation, semantic deduplication, graph, or reranker.
+
+Baselines: exact cosine over cached dense vectors and BM25 over the same
+authoritative raw session text. Candidate session rankings must contain each
+session once; retain all raw records and relevance labels. BM25 fixed k1=1.2,
+b=0.75; Unicode lowercase/whitespace tokenization, no stemming or answer-based
+features. Hybrid uses reciprocal-rank fusion with constant 60 and equal weights,
+top 100 candidates from each baseline, deterministic session-ID tie break.
+No tuning against evaluation labels. This experiment needs no new ANN tuning.
+
+Report session Recall@5/10/20 (fraction of relevant sessions retrieved),
+RecallAny/RecallAll separately, and binary-relevance nDCG@5/10/20 with one
+documented ideal ranking. Primary gate at k=20: hybrid Recall and nDCG no worse
+than the stronger baseline by more than 0.01 absolute. A quality-improvement
+claim additionally needs nDCG improvement >=0.02 and a paired-query bootstrap
+95% CI above zero (10,000 resamples, seed 20261014). Otherwise report neutral or
+negative results. Report per-question paired differences and denominators.
+
+Index/build time and per-query runtime are recorded separately, with all three
+methods on the same platform/input. No comparison to Mem0/Zep published scores;
+the historical local Qwen judge caveat stays. Do not publish licensed source
+conversations or per-query text; commit compact metrics/hash-bound manifests
+and reproduction commands, keeping restricted raw artifacts on the SSD.
+
+A coding-memory fixture, if included, must be committed with queries/relevance
+labels before its first run. Without that fixture there is no coding-task
+retrieval-quality claim. No model-provider spend is assumed or authorized.
+
+## E: scenarios and agent metrics
+
+S1 cross-session exact fact recall; S2 shared fact access Codex→OpenCode and the
+reverse; S3 repeated explicitly cacheable idempotent calls; S4 description and
+annotation changes; S5 first uncached-call overhead. Fixed scripts/fixtures
+committed before runs; same task/repo/prompt/model settings in direct/gateway
+paths. A direct server missing native memory tools is an unavailable-capability
+result, not a quantitative retrieval failure. Non-idempotent tools stay uncached.
+Run each scripted scenario 30 times without replacement retries; alternate
+direct/gateway order by trial. For S4, use 15 description and 15 annotation
+changes plus 100 unchanged catalog refreshes. One live-agent recording per
+available path/scenario is anecdotal and does not replace those scripted trials.
+
+Functional gates: all scripted stored facts survive the intended restart;
+both sharing directions return exact expected facts; unchanged upstream tools
+retain their raw fields; all declared tamper cases blocked and unchanged tools
+allowed. Cache gate: first call reaches upstream, second identical opted-in
+call is a hit, an unmarked tool always reaches upstream. Record authoritative
+upstream counters/audit statuses. No speed claim based only on injected delay.
+
+Live-agent recordings are anecdotal. Record actual installed client versions,
+model IDs, prompts, tool calls, reported input/output/cache tokens, total
+elapsed time, session-two first useful action and calls avoided. Record costs
+only from actual usage and verified pricing; unavailable token/cost data is
+`not measured`. Check whether the harness already defers tool definitions;
+do not attribute that existing behavior to SQRing. Only MCP traffic is visible.
+
+## W4: Linux and one-hour soak
+
+Record kernel/CPU/arch/driver/source SHA, fixed affinity and frequency/turbo
+controls where available. Dedicated Linux host required for publishable
+io_uring-performance claims; a shared VM is labeled explicitly. Forced
+io_uring must fail if unavailable rather than silently recording fallback.
+The Mac measurements remain legacy-only evidence.
+
+One-hour measured soak plus the existing 60-second warmup; retain tools/list,
+volatile native and persistent HTTP writes as separate lanes. Record raw
+latencies, errors, RSS/FD/CPU, queue depth and allocator counters once per
+window. Targets: zero corrupted/lost acknowledged writes, zero unexpected
+server errors/panics, bounded queue/admission/state, and final-window p99.9 no
+more than 1.5x the first window. If exceeded, disclose drift and evidence for
+its cause; do not remove the earlier 0.388→1.259 ms negative observation.
+The script duration must be explicitly one hour before this measurement.
+
+## Exit and publication rules
+
+Score each gate pass/fail/pending. No result is inferred from local success on
+another platform. W5/G are written readiness roadmaps in this deadline scope.
+No publishing, registry submission, or signed release. The preregistration
+tag and branch push are separately authorized by the user; they are not a
+product release.
+Keep prior negative results: Redis favors epoll in recorded rows; Dragonfly is
+unstable; registered buffers, SQPOLL and zero-copy did not justify defaults.
+
+## Dated amendments
+
+- 2026-10-14: initial protocol based on user deadline revision. No new W2/W3
+  measurements have run under this protocol before its commit.
+- 2026-10-14: added explicit process/per-shard cap provenance and rejection or
+  eviction kill criteria for retrieval and scenario harnesses before execution.

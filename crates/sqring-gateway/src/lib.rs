@@ -1029,14 +1029,20 @@ fn tool_catalog(tools: &[Value]) -> Result<HashMap<String, String>, GatewayError
 fn fingerprint_surfaces(tool: &Value) -> Value {
     let object = tool.as_object().expect("validated tool object");
     Value::Object(
-        ["name", "description", "inputSchema", "outputSchema"]
-            .into_iter()
-            .filter_map(|field| {
-                object
-                    .get(field)
-                    .map(|value| (field.to_owned(), value.clone()))
-            })
-            .collect(),
+        [
+            "name",
+            "description",
+            "inputSchema",
+            "outputSchema",
+            "annotations",
+        ]
+        .into_iter()
+        .filter_map(|field| {
+            object
+                .get(field)
+                .map(|value| (field.to_owned(), value.clone()))
+        })
+        .collect(),
     )
 }
 
@@ -2017,6 +2023,7 @@ mod tests {
         ShardedMemory::new(ShardConfig {
             shard_count: NonZeroUsize::new(1).unwrap(),
             queue_capacity: NonZeroUsize::new(16).unwrap(),
+            capacity_limits: Default::default(),
             memory: MemoryStoreConfig {
                 max_records: 16,
                 max_cache_entries: 16,
@@ -2786,14 +2793,20 @@ mod tests {
 
         #[test]
         fn goal13_fingerprints_cover_description_and_both_schemas(description in ".{0,128}", n in any::<u32>()) {
-            let tool = json!({"name":"t","description":description,"inputSchema":{"type":"object"},"outputSchema":{"type":"object"}});
+            let tool = json!({
+                "name":"t",
+                "description":description,
+                "inputSchema":{"type":"object"},
+                "outputSchema":{"type":"object"},
+                "annotations":{"readOnlyHint":true,"title":"lookup"}
+            });
             let original = tool_fingerprint(&tool).unwrap();
             let mut reordered: Map<String, Value> = Map::new();
             for (key, value) in tool.as_object().unwrap().iter().rev() {
                 reordered.insert(key.clone(),value.clone());
             }
             prop_assert_eq!(&original, &tool_fingerprint(&Value::Object(reordered)).unwrap());
-            for field in ["inputSchema","outputSchema"] {
+            for field in ["inputSchema","outputSchema","annotations"] {
                 let mut mutated = tool.clone();
                 mutated[field]["x-version"] = json!(n);
                 prop_assert_ne!(&original, &tool_fingerprint(&mutated).unwrap());

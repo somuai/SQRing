@@ -1,0 +1,12 @@
+Command: SQRING_PERSIST_DIFF_CASES=2000 cargo test --locked --offline -p sqring-persist --lib incremental_preview_matches_full_reconstruction -- --nocapture --test-threads=1
+Host: macOS 27.0 / Darwin 27.0.0 / Apple M4 Pro / aarch64. Pure validation test; no kernel I/O driver exercised.
+Test configuration: 2,000 generated cases; each contains 1..100 operations.
+
+   Compiling sqring-persist v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-persist)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.96s
+     Running unittests src/lib.rs (target/debug/deps/sqring_persist-211f92c443adb3e3)
+
+running 1 test
+test tests::incremental_preview_matches_full_reconstruction ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 11.38s

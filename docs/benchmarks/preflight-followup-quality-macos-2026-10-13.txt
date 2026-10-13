@@ -1,0 +1,18 @@
+Host: macOS 27.0 / Darwin 27.0.0 / Apple M4 Pro / aarch64; default Monoio legacy path.
+The same ordered sequence was rerun after the snapshot-capacity, checkpoint
+RSS, and soak-artifact edits. The results below are from that final sequence:
+
+cargo fmt --all -- --check
+exit 0
+cargo build --locked --offline --workspace --all-targets
+exit 0
+cargo test --locked --offline --workspace --all-targets
+exit 0; sqring-persist: 19 passed, 4 ignored; crash_recovery: 1 test, 50 predeclared SIGKILL trials passed; sqring-shard: 20 passed, 1 ignored including its 100-run chaos test; goal11-soak binary unit tests: 3 passed.
+cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+exit 0
+cargo llvm-cov clean --workspace
+exit 0
+cargo llvm-cov --locked --offline --package sqring-memory --lib --summary-only --fail-under-lines 90
+exit 0; 35 passed, 1 ignored; lines 2,573/2,683 = 95.90%; regions 95.98%; functions 94.12%.
+
+This is local legacy-path verification, not a Linux CI conclusion. The ignored large diagnostics were run separately. New source changes after this sequence require another final check.

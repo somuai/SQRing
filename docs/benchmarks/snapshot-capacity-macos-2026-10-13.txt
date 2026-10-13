@@ -1,0 +1,21 @@
+Command: cargo test --locked --offline --release -p sqring-persist --lib dense_snapshot_record_ceiling_under_format_v1_limit -- --ignored --nocapture
+Host: macOS 27.0, Darwin 27.0.0, Apple M4 Pro, aarch64; pure JSON size calculation (no Monoio driver exercised).
+Fixture: one agent, 1,536-dimensional unrounded seeded vectors, format-v1 JSON snapshot, empty metadata/cache.
+Limit: 536870912 payload bytes per shard; the 26-byte header and 4-byte checksum are additional.
+
+running 1 test
+dense_snapshot_capacity records=1000 json_payload_bytes=11507098
+dense_snapshot_capacity records=10000 json_payload_bytes=115090323
+dense_snapshot_capacity first_rejected_records=46641 json_payload_bytes=536873792
+dense_snapshot_capacity records=50000 json_payload_bytes=575540074
+dense_snapshot_capacity records=100000 json_payload_bytes=1151102250
+dense_snapshot_capacity last_fitting_records=46640 limit_bytes=536870912
+test tests::dense_snapshot_record_ceiling_under_format_v1_limit ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 4.06s
+
+Separate small-record recovery check:
+Command: cargo test --locked --offline --release -p sqring-persist --lib default_record_cap_with_small_records_snapshots_and_recovers -- --ignored --nocapture
+running 1 test
+default_cap_snapshot records=100000 file_bytes=15277915
+test tests::legacy_default_record_cap_with_small_records_snapshots_and_recovers ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.16s

@@ -16,10 +16,10 @@ This goal neither creates another runtime nor removes that existing one.
 
 The gateway maintains a bounded trust-on-first-use (TOFU) ledger. It computes
 SHA-256 over deterministic JSON containing the exact `name`, `description`,
-and `inputSchema`, also pinning optional `outputSchema`. Object member order
-is canonicalized; strings and array order are not normalized. Other fields
-remain raw `serde_json::Value`, preserving extensions such as
-`execution.taskSupport`.
+`inputSchema`, optional `outputSchema`, and optional `annotations`. Object
+member order, including nested annotation keys, is canonicalized; strings and
+array order are not normalized. Other fields remain raw `serde_json::Value`,
+preserving extensions such as `execution.taskSupport`.
 
 First complete discovery establishes the baseline. Reserved-name discovery
 and subsequent ordinary/paginated `tools/list` observations share the verifier.
@@ -37,7 +37,13 @@ upstream cannot put an unchecked poisoned definition in an earlier response
 and a benign definition in the response the verifier happens to select.
 
 Quarantine lasts for the gateway instance; restarting deliberately establishes
-a new TOFU baseline. Detection requires another observed `tools/list`. This
+a new TOFU baseline. Adding `annotations` changes the fingerprint input. No
+fingerprints are persisted, so there is no stored digest format to migrate;
+however, every gateway restart is a fresh trust-on-first-use baseline. Before
+deploying this change or restarting a gateway, an operator must verify the
+upstream tool catalog, including annotations, because an altered annotation
+present at first discovery will be accepted as the new baseline. Detection
+requires another observed `tools/list`. This
 does not authenticate a publisher, prove the first definition benign, or
 detect malicious behavior behind an unchanged definition. Calls are checked
 again after an upstream await before accepting the result; this cannot undo

@@ -1,0 +1,384 @@
+   Compiling sqring-persist v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-persist)
+   Compiling sqring-shard v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-shard)
+   Compiling sqring-gateway v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-gateway)
+   Compiling iouring-mcp-redis v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing)
+   Compiling sqring-bench v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-bench)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.57s
+     Running unittests src/lib.rs (target/debug/deps/iouring_mcp_redis-7eeebb9e6d411a74)
+
+running 3 tests
+test resp::tests::fixed_buffer_tables_cannot_cross_sequential_runtime_instances ... ok
+test resp::tests::legacy_resp_client_uses_fixed_ops_only_on_the_io_uring_path ... ok
+test resp::tests::legacy_resp_pool_exhaustion_falls_back_to_owned_buffers ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/iouring_mcp_redis-2920116faf4fe27a)
+
+running 28 tests
+test http::tests::arbitrary_http_bodies_return_a_finite_parse_outcome ... ok
+test http::tests::corrupted_near_valid_http_envelopes_return_a_finite_parse_outcome ... ok
+test http::tests::json_rpc_parser_rejects_structurally_invalid_messages ... ok
+test http::tests::legacy_idle_sse_stream_releases_its_server_lease_after_the_bounded_lifetime ... ok
+test http::tests::shard_panic_releases_admission_and_readiness_tracks_100_restarts ... ok
+test mcp::tests::arbitrary_stdio_bytes_return_a_finite_parse_outcome ... ok
+test mcp::tests::corrupted_near_valid_stdio_envelopes_return_a_finite_parse_outcome ... ok
+test mcp::tests::stdio_parser_distinguishes_parse_and_invalid_request_errors ... ok
+test native_memory::tests::http_and_unchanged_gateway_share_result_contract_and_store ... {"arguments":{"agent_id":"contract","limit":8,"query_vector":[1.0,0.0]},"caller":"contract","correlation_id":"contract","event":"sqring_gateway_audit","source":"native","status":"success","timestamp":"2026-10-13T12:59:01.11562Z","tool":"memory_retrieve"}
+{"arguments":{"agent_id":"contract","arguments":{},"tool_name":"tool"},"caller":"contract","correlation_id":"contract","event":"sqring_gateway_audit","source":"native","status":"success","timestamp":"2026-10-13T12:59:01.115821Z","tool":"memory_tool_call_cache_get"}
+ok
+test native_memory::tests::malformed_native_arguments_return_clean_tool_errors ... ok
+test production::tests::arbitrary_monotonic_refill_sequences_are_finite_and_bounded ... ok
+test production::tests::config_exposes_native_memory_process_budgets ... ok
+test production::tests::config_rejects_unknown_and_invalid_values ... ok
+test production::tests::config_values_materially_change_admission_behavior ... ok
+test production::tests::global_rate_ceiling_is_shared_across_peer_buckets ... ok
+test production::tests::limiter_agent_cardinality_is_bounded ... ok
+test production::tests::limiter_boundary_refill_and_tenant_isolation ... ok
+test production::tests::metrics_encode_required_families ... ok
+test production::tests::only_a_validated_principal_is_used_to_scope_an_agent_bucket ... ok
+test production::tests::same_peer_agents_have_fair_buckets_and_peer_ceiling_still_bounds_rotation ... ok
+test production::tests::token_count_never_allows_more_than_burst_without_elapsed_time ... ok
+test resp::tests::fixed_buffer_tables_cannot_cross_sequential_runtime_instances ... ok
+test resp::tests::legacy_resp_client_uses_fixed_ops_only_on_the_io_uring_path ... ok
+test resp::tests::legacy_resp_pool_exhaustion_falls_back_to_owned_buffers ... ok
+test tests::downstream_line_limit_discards_the_complete_oversized_frame ... ok
+test tests::gateway_mode_accepts_stdio_and_strict_cache_policies ... ok
+test tests::http_transport_requires_explicit_selection ... ok
+test tests::stdio_remains_the_default_transport ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.59s
+
+     Running tests/goal3_live.rs (target/debug/deps/goal3_live-8dd3ff6ce85ec7de)
+
+running 11 tests
+test http_negotiates_2025_06_18_and_requires_its_version_header_after_initialize ... ok
+test http_negotiates_2025_11_25_for_current_inspector_cli ... ok
+test http_rejects_bad_origin_headers_bodies_and_json_rpc_without_crashing ... ok
+test http_session_lifecycle_survives_abrupt_sse_disconnect_and_honors_delete ... ok
+test http_transport_closes_after_one_response_even_when_keep_alive_is_requested ... ok
+test http_uses_the_same_parse_and_invalid_request_error_codes ... ok
+test idle_sse_connection_is_closed_after_the_bounded_lifetime ... ok
+test live_server_concurrency_sweep_uses_real_tcp_clients ... ok
+test standalone_http_native_memory_survives_connections_and_sessions ... ok
+test stdio_and_streamable_http_conform_on_initialize_and_tools_list ... ok
+test stdio_emits_parse_and_invalid_request_errors_then_continues ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.16s
+
+     Running tests/goal5_cli.rs (target/debug/deps/goal5_cli-ec163c59e9e3d12d)
+
+running 3 tests
+test gateway_cli_accepts_a_real_streamable_http_upstream ... ok
+test gateway_cli_recovers_native_memory_from_the_configured_directory ... ok
+test standalone_default_and_gateway_cli_modes_are_both_live ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+     Running tests/goal7_security.rs (target/debug/deps/goal7_security-c5d9aa45f6546320)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/goal8_production.rs (target/debug/deps/goal8_production-744349ff8e59cbeb)
+
+running 1 test
+test metrics_health_rate_limits_connection_backpressure_and_sigterm ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/goal8_sigterm.rs (target/debug/deps/goal8_sigterm-bf85a57c3352f298)
+
+running 1 test
+test sigterm_drains_acknowledged_native_writes_and_flushes_wal_fifty_times ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.54s
+
+     Running tests/http_native_configured.rs (target/debug/deps/http_native_configured-168f7f88a9d016fe)
+
+running 1 test
+test configured_http_uses_startup_retention_and_persistent_shards ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running unittests src/lib.rs (target/debug/deps/sqring_bench-030818f4c974a041)
+
+running 10 tests
+test goal12::tests::duplicate_relevant_chunks_never_raise_ndcg_above_one ... ok
+test goal12::tests::file_hash_matches_the_standard_sha256_fixture ... ok
+test goal12::tests::hashes_are_stable_and_hex ... ok
+test goal12::tests::locomo_parser_orders_numbered_sessions_not_lexical_keys ... ok
+test goal12::tests::longmemeval_parser_keeps_session_pairs_chronological ... ok
+test goal12::tests::retrieval_scores_stay_bounded ... ok
+test goal12::tests::retrieval_scoring_uses_evidence_groups_not_duplicate_units ... ok
+test tests::nearest_rank_fixture_covers_the_documented_tail ... ok
+test tests::percentile_order_is_monotonic ... ok
+test tests::real_gate_catches_a_deliberately_injected_p999_regression ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.24s
+
+     Running unittests src/bin/goal11-benchmark.rs (target/debug/deps/goal11_benchmark-d96fbc473bada218)
+
+running 2 tests
+test timing_tests::both_sequential_paths_share_inputs_after_starting_the_timer ... ok
+test timing_tests::fixed_conditions_cover_equal_inputs_and_sample_counts ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running unittests src/bin/goal11-soak.rs (target/debug/deps/goal11_soak-fabeec7e40bc7fb6)
+
+running 2 tests
+test tests::latency_drift_requires_relative_and_absolute_significance ... ok
+test tests::least_squares_reports_exact_linear_growth ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/goal12-retrieval-quality.rs (target/debug/deps/goal12_retrieval_quality-1e24efd40a31b763)
+
+running 11 tests
+test tests::completed_result_gate_rejects_duplicate_question_ids ... ok
+test tests::endpoint_gate_rejects_remote_and_tls_destinations ... ok
+test tests::jsonl_resume_repairs_only_an_unterminated_final_row ... ok
+test tests::long_embedding_records_route_at_the_measured_cpu_boundary ... ok
+test tests::longmemeval_judge_uses_official_category_specific_semantics ... ok
+test tests::native_store_path_preserves_every_fixture_record_and_ranks_evidence ... ok
+test tests::reader_context_is_ranked_and_strictly_bounded ... ok
+test tests::run_manifest_rejects_a_mixed_model_resume ... ok
+test tests::stage_alignment_rejects_mismatched_question_identity ... ok
+test tests::token_f1_is_finite_and_bounded ... ok
+test tests::token_metrics_accept_articles_and_reordered_overlap ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+     Running unittests src/bin/native-memory-benchmark.rs (target/debug/deps/native_memory_benchmark-64bf199bb72873f9)
+
+running 5 tests
+test tests::deterministic_vectors_have_the_declared_dimension_and_are_finite ... ok
+test tests::fixed_protocol_has_enough_samples_and_keeps_exact_rows_below_ann_threshold ... ok
+test tests::gateway_calls_are_identical_while_cache_tenants_can_be_unique ... ok
+test tests::selection_preserves_trial_identity_and_rejects_ambiguous_execution ... ok
+test tests::variance_threshold_is_strictly_greater_than_ten_percent ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/sqring_gateway-1f0a3a416c055a03)
+
+running 29 tests
+test tests::arbitrary_sse_bytes_have_a_finite_parse_outcome ... ok
+test tests::arbitrary_stdio_bytes_have_a_finite_parse_outcome ... ok
+test tests::arbitrary_upstream_tool_results_fail_cleanly ... ok
+test tests::batch_intercepts_tool_listing_and_memory_calls ... {"arguments":{"agent_id":"a","content":"x"},"caller":"a","correlation_id":"test-correlation","event":"sqring_gateway_audit","source":"native","status":"success","timestamp":"2026-10-13T12:59:19.271975Z","tool":"memory_record"}
+{"arguments":{"agent_id":"a","content":"notification"},"caller":"a","correlation_id":"test-correlation","event":"sqring_gateway_audit","source":"native","status":"success","timestamp":"2026-10-13T12:59:19.272135Z","tool":"memory_record"}
+ok
+test tests::canceled_stdio_exchange_releases_pending_slot_without_waiting_for_timeout ... ok
+test tests::correlation_id_is_present_in_gateway_and_upstream_spans ... {"arguments":{"agent_id":"trace-agent","content":"trace me"},"caller":"trace-agent","correlation_id":"goal8-correlation-42","event":"sqring_gateway_audit","source":"native","status":"success","timestamp":"2026-10-13T12:59:19.275372Z","tool":"memory_record"}
+ok
+test tests::corrupted_near_valid_sse_has_a_finite_parse_outcome ... ok
+test tests::corrupted_near_valid_stdio_has_a_finite_parse_outcome ... ok
+test tests::corrupted_near_valid_tool_envelopes_fail_cleanly ... ok
+test tests::goal13_audit_sink_failure_is_fail_closed ... ok
+test tests::goal13_catalog_membership_changes_are_blocked_after_complete_discovery ... ok
+test tests::goal13_every_proxied_call_writes_all_required_audit_fields ... ok
+test tests::goal13_fingerprints_cover_description_and_both_schemas ... ok
+test tests::goal13_invalid_cached_value_is_evicted_then_replaced_by_valid_upstream_data ... ok
+test tests::goal13_malformed_and_oversized_results_are_rejected_without_cache_poisoning ... ok
+test tests::goal13_response_validation_checks_all_envelopes_and_known_content ... ok
+test tests::goal13_tool_description_rug_pull_is_blocked_and_quarantined ... ok
+test tests::goal13_tool_errors_and_transport_failures_are_audited ... ok
+test tests::http_sse_reconnects_after_a_stream_ends ... ok
+test tests::invalid_retrieve_limit_is_not_silently_defaulted ... {"arguments":{"agent_id":"a","limit":"ten"},"caller":"a","correlation_id":"test-correlation","event":"sqring_gateway_audit","source":"native","status":"tool_error","timestamp":"2026-10-13T12:59:19.543423Z","tool":"memory_retrieve"}
+ok
+test tests::list_response_correlation_rejects_duplicate_and_disguised_envelopes ... ok
+test tests::malformed_or_closed_stdio_releases_pending_and_active_counts ... ok
+test tests::malformed_or_wrong_id_result_is_not_cacheable ... ok
+test tests::reserved_call_probes_for_collisions_before_local_dispatch ... {"arguments":{"agent_id":"a","content":"x"},"caller":"a","correlation_id":"test-correlation","event":"sqring_gateway_audit","source":"gateway","status":"tool_error","timestamp":"2026-10-13T12:59:20.042421Z","tool":"memory_record"}
+ok
+test tests::reserved_name_collision_is_rejected_at_discovery ... ok
+test tests::sse_parser_accepts_multiple_data_events_and_rejects_bad_json ... ok
+test tests::stdio_timeout_removes_pending_response_slot ... ok
+test tests::transport_readers_enforce_limits_before_unbounded_allocation ... ok
+test tests::unmarked_read_only_tool_never_touches_cache_or_suppresses_upstream ... {"arguments":{"key":"[REDACTED]"},"caller":"caller-a","correlation_id":"test-correlation","event":"sqring_gateway_audit","source":"upstream","status":"success","timestamp":"2026-10-13T12:59:20.066724Z","tool":"annotated-read-only"}
+{"arguments":{"key":"[REDACTED]"},"caller":"caller-a","correlation_id":"test-correlation","event":"sqring_gateway_audit","source":"upstream","status":"success","timestamp":"2026-10-13T12:59:20.066803Z","tool":"annotated-read-only"}
+ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.02s
+
+     Running tests/real_upstream.rs (target/debug/deps/real_upstream-096b509e71e5fa91)
+
+running 4 tests
+test http_gateway_preserves_real_streamable_http_passthrough ... {"arguments":{"message":"http-transparent"},"caller":"integration-agent","correlation_id":"integration-correlation","event":"sqring_gateway_audit","source":"upstream","status":"success","timestamp":"2026-10-13T12:59:20.928821Z","tool":"echo"}
+ok
+test opt_in_cache_measures_real_latency_drop_and_unmarked_tool_is_never_cached ... {"arguments":{"duration":0.2,"steps":1},"caller":"integration-agent","correlation_id":"integration-correlation","event":"sqring_gateway_audit","source":"upstream","status":"success","timestamp":"2026-10-13T12:59:21.217458Z","tool":"trigger-long-running-operation"}
+{"arguments":{"duration":0.2,"steps":1},"caller":"integration-agent","correlation_id":"integration-correlation","event":"sqring_gateway_audit","source":"cache","status":"cache_hit","timestamp":"2026-10-13T12:59:21.217727Z","tool":"trigger-long-running-operation"}
+{"arguments":{},"caller":"integration-agent","correlation_id":"integration-correlation","event":"sqring_gateway_audit","source":"upstream","status":"success","timestamp":"2026-10-13T12:59:21.219648Z","tool":"toggle-simulated-logging"}
+{"arguments":{},"caller":"integration-agent","correlation_id":"integration-correlation","event":"sqring_gateway_audit","source":"upstream","status":"success","timestamp":"2026-10-13T12:59:21.220955Z","tool":"toggle-simulated-logging"}
+ok
+test stdio_adapter_relays_progress_notification_before_tool_response ... ok
+test stdio_gateway_preserves_real_third_party_tools_and_calls_and_injects_memory ... {"arguments":{"message":"sqring-transparent"},"caller":"integration-agent","correlation_id":"integration-correlation","event":"sqring_gateway_audit","source":"upstream","status":"success","timestamp":"2026-10-13T12:59:21.44184Z","tool":"echo"}
+{"arguments":{"location":"Chicago"},"caller":"integration-agent","correlation_id":"integration-correlation","event":"sqring_gateway_audit","source":"upstream","status":"success","timestamp":"2026-10-13T12:59:21.443024Z","tool":"get-structured-content"}
+{"arguments":{},"caller":"integration-agent","correlation_id":"integration-correlation","event":"sqring_gateway_audit","source":"upstream","status":"success","timestamp":"2026-10-13T12:59:21.444426Z","tool":"get-tiny-image"}
+{"arguments":{"a":"not-a-number","b":2},"caller":"integration-agent","correlation_id":"integration-correlation","event":"sqring_gateway_audit","source":"upstream","status":"tool_error","timestamp":"2026-10-13T12:59:21.445336Z","tool":"get-sum"}
+{"arguments":{"agent_id":"memory-agent","content":"gateway-backed episode"},"caller":"integration-agent","correlation_id":"integration-correlation","event":"sqring_gateway_audit","source":"native","status":"success","timestamp":"2026-10-13T12:59:21.447727Z","tool":"memory_record"}
+{"arguments":{"agent_id":"memory-agent","limit":10},"caller":"integration-agent","correlation_id":"integration-correlation","event":"sqring_gateway_audit","source":"native","status":"success","timestamp":"2026-10-13T12:59:21.449292Z","tool":"memory_retrieve"}
+ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+
+     Running tests/security.rs (target/debug/deps/security-864998ebeb8aff85)
+
+running 9 tests
+test cancelled_upstream_call_emits_one_interrupted_audit_record ... ok
+test concurrent_conflicting_discovery_is_quarantined_in_100_trials_without_retries ... ok
+test cyclic_and_endless_unique_pagination_are_bounded ... ok
+test description_schema_and_annotation_rug_pulls_isolate_only_the_changed_tool ... ok
+test integrity_change_during_in_flight_call_rejects_the_late_result_in_100_trials ... ok
+test live_http_get_sse_drops_forged_response_but_preserves_notifications ... ok
+test malformed_and_oversized_results_are_rejected_then_valid_result_is_unchanged ... ok
+test native_forwarded_and_cached_calls_all_audit_recursively_redacted_arguments ... ok
+test unchanged_tools_survive_one_hundred_complete_discoveries ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+     Running unittests src/lib.rs (target/debug/deps/sqring_memory-c735ff21e8ed7af9)
+
+running 36 tests
+test tests::ann_activates_only_above_exact_fallback_and_tracks_removal ... ok
+test tests::ann_failure_is_derived_state_and_falls_back_to_exact_search ... ok
+test tests::ann_results_retain_high_recall_against_exact_ground_truth ... ok
+test tests::authoritative_expiry_wins_over_hot_tier_and_explicit_purge ... ok
+test tests::byte_budget_charges_vector_and_ann_estimate_and_delete_releases_budget ... ok
+test tests::cache_expires_evicts_and_deletes_deterministically ... ok
+test tests::cache_rejects_invalid_inputs_and_clocked_conveniences_work ... ok
+test tests::cache_uses_canonical_keys_and_replaces_existing_entries ... ok
+test tests::canonical_cache_identity_ignores_nested_member_order ... ok
+test tests::cosine_similarity_rejects_mismatched_lengths ... ok
+test tests::hot_and_uncached_reads_return_identical_data ... ok
+test tests::hot_tier_capacity_is_tuned_against_agent_memory_accesses ... ok
+test tests::image_import_rejects_corrupt_derived_state_inputs ... ok
+test tests::image_import_rejects_every_authoritative_invariant_and_skips_expired_cache ... ok
+test tests::image_restore_fails_closed_when_shard_budget_is_exceeded ... ok
+test tests::image_round_trip_rebuilds_indexes_and_omits_expired_cache_and_hot_state ... ok
+test tests::mutation_previews_are_read_only_and_snapshot_counters_track_cache_lifecycle ... ok
+test tests::per_agent_retention_never_evicts_or_blocks_another_tenant ... ok
+test tests::per_agent_retention_rollover_keeps_writing_at_shard_record_cap ... ok
+test tests::per_agent_retention_rolls_old_records_off_without_failing_writes ... ok
+test tests::public_memory_value_types_round_trip_through_the_persistence_contract ... ok
+test tests::public_value_contracts_preserve_fields_and_result_semantics ... ok
+test tests::recent_retrieval_is_reverse_append_order ... ok
+test tests::record_and_recent_retrieval_are_agent_scoped_and_chronological ... ok
+test tests::record_delete_is_tenant_scoped_and_cleans_up_embeddings ... ok
+test tests::record_id_exhaustion_remains_a_terminal_error ... ok
+test tests::record_removals_prune_agent_index_so_retrieve_fills_its_limit ... ok
+test tests::record_validation_fails_without_mutation ... ok
+test tests::retrieve_validates_limits_and_embedding_dimensions ... ok
+test tests::rss_vs_accounted_bytes_1536_dimensions ... ignored, RSS diagnostic in fresh subprocesses; run explicitly in release mode
+test tests::semantic_retrieval_ranks_vectors_and_handles_zero_vectors ... ok
+test tests::shadow_ann_serves_exact_until_complete_and_activation_is_one_insert ... ok
+test tests::shard_agent_and_record_caps_reject_growth_and_delete_releases_capacity ... ok
+test tests::validation_helpers_reject_every_publicly_invalid_boundary ... ok
+test tests::validation_image_copy_preserves_rules_without_maintaining_ann ... ok
+test tests::vector_recording_is_atomic_and_agent_dimensions_are_independent ... ok
+
+test result: ok. 35 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.46s
+
+     Running unittests src/bin/goal10-knn-ceiling.rs (target/debug/deps/goal10_knn_ceiling-d942ded282801229)
+
+running 2 tests
+test tests::deterministic_vectors_are_stable_and_finite ... ok
+test tests::nearest_rank_percentiles_are_self_consistent ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/ann_write_timing_diagnostic.rs (target/debug/deps/ann_write_timing_diagnostic-fae12cc44d13e481)
+
+running 1 test
+test prints_each_post_activation_ann_write_time ... ignored, local timing diagnostic; run explicitly with --release --ignored
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/sqring_persist-00071d0864264cbf)
+
+running 20 tests
+test goal9_payload_fixture_uses_production_wal_and_snapshot_formats ... ok
+test tests::incremental_preview_matches_full_reconstruction ... ok
+test tests::legacy_automatic_checkpoint_bounds_the_prefix_before_the_next_mutation ... ok
+test tests::legacy_incremental_snapshot_capacity_rejects_before_durable_append ... ok
+test tests::legacy_oversized_persistent_file_is_rejected_before_body_allocation ... ok
+test tests::legacy_oversized_wal_operation_is_rejected_before_append_or_mutation ... ok
+test tests::legacy_persistence_histograms_observe_real_wal_and_snapshot_operations ... ok
+test tests::legacy_persistent_ann_writes_scale_at_100_1000_and_5000_records ... ignored, local timing diagnostic; run explicitly with --release --ignored
+test tests::legacy_persistent_write_keeps_active_ann_and_indexes_new_record ... ok
+test tests::legacy_recovery_fails_closed_when_wal_exceeds_assigned_shard_budget ... ok
+test tests::legacy_replay_restores_records_embeddings_deletes_and_cache ... ok
+test tests::legacy_snapshot_cut_is_consistent_while_later_writes_retain_wal_suffix ... ok
+test tests::legacy_snapshot_publication_rejects_stale_and_previous_instance_plans ... ok
+test tests::legacy_wal_buffer_mode_and_counters_match_the_selected_build ... ok
+test tests::snapshot_capacity_guard_rejects_a_valid_oversized_goal_one_image ... ok
+test tests::wal_frame_round_trips_arbitrary_bounded_record_text ... ok
+test tests::wal_replay_accepts_a_terminal_maximum_sequence ... ok
+test tests::wal_replay_accepts_every_torn_tail_boundary ... ok
+test tests::wal_replay_rejects_interior_corruption_but_discards_a_bad_final_crc ... ok
+test tests::wal_replay_rejects_version_shard_sequence_and_size_errors ... ok
+
+test result: ok. 19 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.21s
+
+     Running unittests src/bin/goal6-buffer-bench.rs (target/debug/deps/goal6_buffer_bench-7d15df2b615c6434)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/goal6-crash-writer.rs (target/debug/deps/goal6_crash_writer-5111bbaa75ff74b5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/goal9-advanced-bench.rs (target/debug/deps/goal9_advanced_bench-1f778069852346cd)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/ann_write_timing_diagnostic.rs (target/debug/deps/ann_write_timing_diagnostic-a1b97680f863ec7f)
+
+running 1 test
+test legacy_reports_persistent_write_scaling_and_stage_breakdown ... ignored, local timing diagnostic; run explicitly with --release --ignored
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/crash_recovery.rs (target/debug/deps/crash_recovery-6d04aad48b53f768)
+
+running 1 test
+test scripted_sigkill_recovery_passes_50_predeclared_randomized_runs_without_retries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.21s
+
+     Running unittests src/lib.rs (target/debug/deps/sqring_shard-8744b4f1498ee5a1)
+
+running 21 tests
+test tests::adding_one_shard_only_keeps_or_moves_to_the_new_shard ... ok
+test tests::concurrent_shards_cannot_exceed_partitioned_process_budget ... ok
+test tests::cross_shard_routing_is_rejected_explicitly ... ok
+test tests::hot_tier_configuration_can_be_owned_by_each_shard ... ok
+test tests::oversized_persistent_write_does_not_restart_or_consume_a_record_id ... ok
+test tests::persistence_capacity_errors_are_typed_and_do_not_require_restart ... ok
+test tests::persistence_topology_manifest_rejects_routing_changes_and_orphaned_state ... ok
+test tests::persistent_shard_restart_recovers_victim_without_touching_other_shards ... ok
+test tests::persistent_snapshot_is_consistent_with_concurrent_shard_writes ... ok
+test tests::process_capacity_budget_partitions_exactly_without_borrowing ... ok
+test tests::public_record_id_exhaustion_fails_before_mutating_the_shard ... ok
+test tests::receiving_a_reply_implies_processed_counter_is_published ... ok
+test tests::recovery_retry_policy_is_bounded_and_rejects_structural_failures ... ok
+test tests::routed_memory_writes_enforce_the_shard_budget_and_delete_releases_it ... ok
+test tests::routing_has_stable_golden_vectors ... ok
+test tests::routing_is_deterministic_and_in_range ... ok
+test tests::same_shard_read_delay_during_persistent_write ... ignored, same-shard queue-delay diagnostic; run explicitly in release mode
+test tests::shard_panic_isolated_and_cleanly_restarted_for_100_runs ... ok
+test tests::single_shard_sequences_match_the_goal_1_reference ... ok
+test tests::uniform_and_skewed_load_distribution_are_measured ... ok
+test tests::validation_error_releases_the_public_record_id_reservation ... ok
+
+test result: ok. 20 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.99s
+

@@ -1,0 +1,80 @@
+{
+  "date": "2026-10-13",
+  "evidence_status": "local uncommitted files awaiting human review; no Linux or Actions result",
+  "base_commit": "2fc3dd277eea9bed3c943d417cd46ea5ae89500b",
+  "host": {
+    "os": "macOS 27.0",
+    "kernel": "Darwin 27.0.0; xnu-13432.1.9~3/RELEASE_ARM64_T6041",
+    "cpu": "Apple M4 Pro",
+    "architecture": "aarch64",
+    "driver": "Monoio legacy",
+    "rustc": "1.99.0",
+    "cargo": "1.99.0"
+  },
+  "review_source_sha256": {
+    "crates/sqring-memory/src/lib.rs": "e049597fc3f5be903ba1c867af2a7ea02558f0360d53ffed4784322eeed6214f",
+    "crates/sqring-persist/src/lib.rs": "e533b59013d7d11c854a607dadd9b09a7996db71fbb7c769aaf4c33e423393a8",
+    "crates/sqring-shard/src/lib.rs": "cc5c8ab6378574f1d1bd7244e5a593a87f86ce9b1fee69990c4bd34dfebbd3a1",
+    "crates/sqring-bench/src/bin/goal11-soak.rs": "6d067e68fdbfb5cdb99591d3740bca9742b52aa9ee6f5b3f7706acdd257fb55d"
+  },
+  "source_scope_note": "The earlier dense timing invocation preceded diagnostic-only fixture/tests and an encode_snapshot oversized-error classification change; production mutation preflight and ANN insertion are unchanged. The source hashes bind the current reviewed uncommitted tree, not a fabricated committed benchmark binary.",
+  "commands": {
+    "dense_scaling": "cargo test --locked --offline --release -p sqring-persist --lib persistent_ann_writes_scale_at_100_1000_and_5000_records -- --ignored --nocapture",
+    "compact_scaling": "SQRING_ANN_DIAGNOSTIC_SIZES=50000,100000 SQRING_ANN_DIAGNOSTIC_COMPACT=1 cargo test --locked --offline --release -p sqring-persist --lib persistent_ann_writes_scale_at_100_1000_and_5000_records -- --ignored --nocapture",
+    "same_shard_delay": "cargo test --locked --offline --release -p sqring-shard --lib same_shard_read_delay_during_persistent_write -- --ignored --nocapture",
+    "rss": "cargo test --locked --offline --release -p sqring-memory --lib rss_vs_accounted_bytes_1536_dimensions -- --ignored --nocapture",
+    "rss_50000_holdout": "SQRING_RSS_DIAGNOSTIC_RECORDS=50000 cargo test --locked --offline --release -p sqring-memory --lib rss_vs_accounted_bytes_1536_dimensions -- --ignored --nocapture",
+    "snapshot_capacity": "cargo test --locked --offline --release -p sqring-persist --lib dense_snapshot_record_ceiling_under_format_v1_limit -- --ignored --nocapture",
+    "checkpoint_cost": "SQRING_DIAGNOSTIC_TMPDIR='/Volumes/T7 Shield' cargo test --locked --offline --release -p sqring-persist --lib checkpoint_and_recovery_cost_at_declared_sizes -- --ignored --nocapture",
+    "differential_2000": "SQRING_PERSIST_DIFF_CASES=2000 cargo test --locked --offline -p sqring-persist --lib incremental_preview_matches_full_reconstruction -- --nocapture --test-threads=1",
+    "sigkill": "cargo test --locked --offline -p sqring-persist --no-default-features --features legacy-runtime --test crash_recovery -- --nocapture",
+    "admission": "bash scripts/phase-a-rate-limit-stress.sh 30",
+    "quality_order": [
+      "cargo fmt --all -- --check",
+      "cargo build --locked --offline --workspace --all-targets",
+      "cargo test --locked --offline --workspace --all-targets",
+      "cargo clippy --locked --offline --workspace --all-targets -- -D warnings",
+      "cargo llvm-cov clean --workspace",
+      "cargo llvm-cov --locked --offline --package sqring-memory --lib --summary-only --fail-under-lines 90"
+    ],
+    "registered_buffer_feature_regression": "cargo test --locked --offline --workspace --all-targets --features iouring-mcp-redis/registered-buffers -- --test-threads=1"
+  },
+  "run_counts": {
+    "dense_scaling_invocations_retained": 3,
+    "dense_samples_per_size_per_invocation": 20,
+    "compact_scaling_invocations": 1,
+    "compact_samples_at_50000": 20,
+    "same_shard_paired_trials_per_size": 5,
+    "rss_fresh_processes_per_calibration": 3,
+    "differential_property_cases_default": 256,
+    "differential_property_cases_explicit_local_run": 2000,
+    "sigkill_passes_without_retries": 50,
+    "latest_admission_passes": 30
+  },
+  "quality": {
+    "fmt": "pass",
+    "build": "pass",
+    "workspace_tests": "pass",
+    "clippy": "pass",
+    "clean_memory_library_line_coverage_percent": 95.90,
+    "registered_buffer_feature_workspace_tests": "pass on macOS legacy; kernel fixed ops unexercised"
+  },
+  "artifacts_sha256": {
+    "preflight-incremental-macos-2026-10-13-verified.txt": "98e3107e0bb6e9946108e465b1e0afb82d25b956ada048bd2d69a9ecc6afe8d3",
+    "preflight-compact-macos-2026-10-13.txt": "c5a3afd06166d6f455806eb5d37deccbef6cab6ec4c6fc134cd36161a2ac3d4d",
+    "preflight-rss-macos-2026-10-13.txt": "b5503eff4072d40c12072a850edd29db59563d5e6b95cf15166d029e2bf4a80b",
+    "preflight-rss-before-headroom-macos-2026-10-13.txt": "12e4acdc292bbb631e41d93c6eaa2013413124871ae7e4130f7125ffd2ea85f6",
+    "preflight-shard-delay-macos-2026-10-13.txt": "3f99fcf54dbe62966aadab396c70ac4592864d4fc06d61f6d37b8fae7740c372",
+    "preflight-tests-macos-2026-10-13.txt": "019cd6b1b7acb714dca2e1e3e0066a83c672abac22dade65226b5b7c07c2bdda",
+    "preflight-coverage-macos-2026-10-13.txt": "be3f90b0df65c57d43907121d4fee122b75461dbbee637151bd630393e77356b",
+    "preflight-registered-build-macos-2026-10-13.txt": "0d357878c55b6f71bc84229282e8c9e56c23fd0fd5419e3f00be75e008c2f117",
+    "preflight-sigkill-macos-2026-10-13.txt": "c47ff7723ba2726064073c4ea7ef35d89400313ea33073ffee9a031fc14a80be",
+    "preflight-rate-limit-macos-2026-10-13.txt": "17d5b90b7171c68358e37a094dfedf6ce9432c9ec66523cdde7f0a3262a67963",
+    "checkpoint-cost-macos-2026-10-13.txt": "e416527242d8b3e92d970390f657ad93a42df6e099da0b5cba28d8756a761621",
+    "checkpoint-rss-macos-2026-10-13.txt": "dd5d016d296074031242466f8b9c9760aa5d164d45d7c421e4862494757f097f",
+    "preflight-rss-50k-macos-2026-10-13.txt": "5dedca500380425fe1960ce971e607409a89c156d3fdb2bb023e9400da189c30",
+    "snapshot-capacity-macos-2026-10-13.txt": "0bbf1fb11beb8aac9a6ca03d62cc642e9a3c798f1c71bd9ae00b918ceccea123",
+    "preflight-differential-2000-macos-2026-10-13.txt": "ece35354a0efbcc870edd61d400f4b4bdb8e7d40df380e8728720be0314d8197",
+    "preflight-followup-quality-macos-2026-10-13.txt": "c29a71f35c93e502bb1a71f1d2ee722f370642ff6f99803d025cd508d8b61a35"
+  }
+}

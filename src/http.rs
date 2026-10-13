@@ -186,10 +186,11 @@ pub async fn serve_controlled(
             return Ok(());
         };
         match accepted {
-            Ok((stream, _)) => match control.admission.try_connection() {
+            Ok((stream, peer_addr)) => match control.admission.try_connection() {
                 Some(permit) => {
                     monoio::spawn(handle_controlled_connection(
                         stream,
+                        peer_addr,
                         state.clone(),
                         control.clone(),
                         permit,
@@ -221,6 +222,7 @@ async fn reject_overloaded_connection(stream: TcpStream) {
 
 async fn handle_controlled_connection(
     stream: TcpStream,
+    peer_addr: SocketAddr,
     state: ServerState,
     control: HttpControl,
     _connection: ConnectionPermit,
@@ -240,12 +242,18 @@ async fn handle_controlled_connection(
         .filter(|value| !value.is_empty() && value.len() <= 128)
         .map(str::to_owned)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let agent_id = request
+    // The peer-IP budget prevents client-selected agent IDs from bypassing
+    // admission, while the separate agent bucket prevents two agents behind
+    // one NAT from consuming each other's ordinary per-agent allowance.
+    // SQRing currently has no bearer-token authenticator, so no unverified
+    // Authorization value is treated as a principal.
+    let rate_limit_peer = peer_addr.ip().to_string();
+    let rate_limit_agent = request
         .headers()
         .get("x-sqring-agent-id")
         .and_then(|value| value.to_str().ok())
         .filter(|value| !value.is_empty() && value.len() <= 256)
-        .unwrap_or(&control.default_agent_id)
+        .unwrap_or("anonymous")
         .to_owned();
     let span = tracing::info_span!(
         "sqring.http.request",
@@ -271,9 +279,12 @@ async fn handle_controlled_connection(
             match control
                 .admission
                 .run_admitted(async {
-                    let decision = control
-                        .admission
-                        .rate_limit_at(&agent_id, control.elapsed());
+                    let decision = control.admission.rate_limit_request_at(
+                        &rate_limit_peer,
+                        &rate_limit_agent,
+                        None,
+                        control.elapsed(),
+                    );
                     if !decision.allowed {
                         let mut response = plain_response(
                             StatusCode::TOO_MANY_REQUESTS,
@@ -935,6 +946,7 @@ mod tests {
         let shards = ShardedMemory::new(ShardConfig {
             shard_count: NonZeroUsize::new(1).unwrap(),
             queue_capacity: NonZeroUsize::new(8).unwrap(),
+            capacity_limits: Default::default(),
             memory: MemoryStoreConfig {
                 max_records: 8,
                 max_cache_entries: 8,
@@ -948,7 +960,6 @@ mod tests {
         let control = HttpControl::new(
             metrics.clone(),
             admission.clone(),
-            "chaos-agent".to_owned(),
             Arc::new(move || {
                 health_shards
                     .snapshot(ShardId(0))

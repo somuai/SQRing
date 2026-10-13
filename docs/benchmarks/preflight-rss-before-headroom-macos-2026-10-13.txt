@@ -1,0 +1,8 @@
+Captured diagnostic stdout before the record-accounting safety factor was added.
+Command: cargo test --locked --offline --release -p sqring-memory --lib rss_vs_accounted_bytes_1536_dimensions -- --ignored --nocapture
+Platform: 2026-10-13; macOS 27.0; Darwin 27.0.0 xnu-13432.1.9~3; Apple M4 Pro; aarch64; Monoio legacy.
+One fresh subprocess per size; 1536-dimensional vectors; one agent; no hot tier.
+
+rss_accounting records=100 dimensions=1536 rss_before_bytes=3194880 rss_after_bytes=5750784 rss_growth_bytes=2555904 accounted_bytes=1280900 actual_over_accounted=1.9954 accounted_per_record=12809.0 rss_per_record=25559.0 ann_memory_bytes=Some(16780264)
+rss_accounting records=1000 dimensions=1536 rss_before_bytes=3194880 rss_after_bytes=18137088 rss_growth_bytes=14942208 accounted_bytes=12809000 actual_over_accounted=1.1665 accounted_per_record=12809.0 rss_per_record=14942.2 ann_memory_bytes=Some(16787464)
+rss_accounting records=5000 dimensions=1536 rss_before_bytes=3194880 rss_after_bytes=71581696 rss_growth_bytes=68386816 accounted_bytes=64045000 actual_over_accounted=1.0678 accounted_per_record=12809.0 rss_per_record=13677.4 ann_memory_bytes=Some(67151112)

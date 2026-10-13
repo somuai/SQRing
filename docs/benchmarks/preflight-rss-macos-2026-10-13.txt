@@ -1,0 +1,30 @@
+   Compiling sqring-memory v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-memory)
+    Finished `release` profile [optimized] target(s) in 2.80s
+     Running unittests src/lib.rs (target/release/deps/sqring_memory-8b5db32026d9a208)
+
+running 1 test
+
+running 1 test
+rss_accounting records=100 dimensions=1536 rss_before_bytes=3194880 rss_after_bytes=5750784 rss_growth_bytes=2555904 accounted_bytes=3842700 actual_over_accounted=0.6651 accounted_per_record=38427.0 rss_per_record=25559.0 ann_memory_bytes=Some(16780264)
+test tests::rss_vs_accounted_bytes_1536_dimensions ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.03s
+
+
+running 1 test
+rss_accounting records=1000 dimensions=1536 rss_before_bytes=3194880 rss_after_bytes=18104320 rss_growth_bytes=14909440 accounted_bytes=38427000 actual_over_accounted=0.3880 accounted_per_record=38427.0 rss_per_record=14909.4 ann_memory_bytes=Some(16787464)
+test tests::rss_vs_accounted_bytes_1536_dimensions ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 1.26s
+
+
+running 1 test
+rss_accounting records=5000 dimensions=1536 rss_before_bytes=3194880 rss_after_bytes=70926336 rss_growth_bytes=67731456 accounted_bytes=192135000 actual_over_accounted=0.3525 accounted_per_record=38427.0 rss_per_record=13546.3 ann_memory_bytes=Some(67151112)
+test tests::rss_vs_accounted_bytes_1536_dimensions ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 5.40s
+
+test tests::rss_vs_accounted_bytes_1536_dimensions ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 6.70s
+

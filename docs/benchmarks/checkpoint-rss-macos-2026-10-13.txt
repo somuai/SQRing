@@ -1,0 +1,10 @@
+Command: SQRING_DIAGNOSTIC_TMPDIR='/Volumes/T7 Shield' cargo test --locked --offline --release -p sqring-persist --lib checkpoint_and_recovery_cost_at_declared_sizes -- --ignored --nocapture
+Host: macOS 27.0 / Darwin 27.0.0 / Apple M4 Pro / aarch64 / Monoio legacy.
+Second invocation of the same declared 1,000/10,000 dense and 50,000 two-decimal conditions, with RSS sampled by `ps -o rss=` about every 10 ms from before capture through publication. The sampled peak includes live store and snapshot encoding; it is a sampled lower bound, not an allocator high-water statistic. Seed/recovery and ANN rebuild occur outside the capture/publication timer. One extra durable record is appended before each checkpoint.
+
+running 1 test
+checkpoint_cost records=1000 compact_two_decimals=false seed_file_bytes=11507128 capture_us=608 publish_us=70049 recovery_us=980490 rss_before_bytes=58146816 rss_sampled_peak_bytes=76791808 rss_after_bytes=76791808
+checkpoint_cost records=10000 compact_two_decimals=false seed_file_bytes=115090353 capture_us=5409 publish_us=608345 recovery_us=12847182 rss_before_bytes=289374208 rss_sampled_peak_bytes=582352896 rss_after_bytes=582352896
+checkpoint_cost records=50000 compact_two_decimals=true seed_file_bytes=422800208 capture_us=45498 publish_us=2174101 recovery_us=83954487 rss_before_bytes=1142292480 rss_sampled_peak_bytes=2293039104 rss_after_bytes=2293039104
+test tests::legacy_checkpoint_and_recovery_cost_at_declared_sizes ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 200.30s

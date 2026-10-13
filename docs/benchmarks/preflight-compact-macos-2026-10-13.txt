@@ -1,0 +1,35 @@
+   Compiling sqring-persist v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-persist)
+    Finished `release` profile [optimized] target(s) in 2.91s
+     Running unittests src/lib.rs (target/release/deps/sqring_persist-b20aa674d386f939)
+
+running 1 test
+persistent_scale_condition vector_dimensions=1536 compact_two_decimals=true accounted_byte_quota=4294967296 snapshot_payload_limit=536870912
+persistent_scale_fixture_begin target_records=50000
+test tests::legacy_persistent_ann_writes_scale_at_100_1000_and_5000_records has been running for over 60 seconds
+persistent_scale target_records=50000 actual_records=50001 record_id=50001 total_us=1690.208 preflight_us=77.458 wal_write_sync_us=444.875 authoritative_apply_us=1133.959 ann_update_us=1074.083 ann_active=true
+persistent_scale target_records=50000 actual_records=50002 record_id=50002 total_us=1431.541 preflight_us=60.917 wal_write_sync_us=111.666 authoritative_apply_us=1257.792 ann_update_us=1190.209 ann_active=true
+persistent_scale target_records=50000 actual_records=50003 record_id=50003 total_us=1285.459 preflight_us=57.583 wal_write_sync_us=93.875 authoritative_apply_us=1132.750 ann_update_us=1077.292 ann_active=true
+persistent_scale target_records=50000 actual_records=50004 record_id=50004 total_us=1206.750 preflight_us=73.916 wal_write_sync_us=105.084 authoritative_apply_us=1026.750 ann_update_us=961.250 ann_active=true
+persistent_scale target_records=50000 actual_records=50005 record_id=50005 total_us=1180.167 preflight_us=67.416 wal_write_sync_us=84.667 authoritative_apply_us=1027.459 ann_update_us=966.584 ann_active=true
+persistent_scale target_records=50000 actual_records=50006 record_id=50006 total_us=1274.667 preflight_us=62.500 wal_write_sync_us=92.958 authoritative_apply_us=1118.333 ann_update_us=1053.625 ann_active=true
+persistent_scale target_records=50000 actual_records=50007 record_id=50007 total_us=1230.625 preflight_us=66.500 wal_write_sync_us=112.750 authoritative_apply_us=1050.834 ann_update_us=992.042 ann_active=true
+persistent_scale target_records=50000 actual_records=50008 record_id=50008 total_us=1206.458 preflight_us=63.291 wal_write_sync_us=98.459 authoritative_apply_us=1044.291 ann_update_us=984.334 ann_active=true
+persistent_scale target_records=50000 actual_records=50009 record_id=50009 total_us=1184.042 preflight_us=64.250 wal_write_sync_us=70.666 authoritative_apply_us=1048.375 ann_update_us=958.750 ann_active=true
+persistent_scale target_records=50000 actual_records=50010 record_id=50010 total_us=1229.958 preflight_us=58.708 wal_write_sync_us=69.625 authoritative_apply_us=1100.333 ann_update_us=1023.459 ann_active=true
+persistent_scale target_records=50000 actual_records=50011 record_id=50011 total_us=1228.334 preflight_us=59.833 wal_write_sync_us=129.583 authoritative_apply_us=1037.875 ann_update_us=977.291 ann_active=true
+persistent_scale target_records=50000 actual_records=50012 record_id=50012 total_us=1148.833 preflight_us=63.875 wal_write_sync_us=88.709 authoritative_apply_us=995.750 ann_update_us=941.542 ann_active=true
+persistent_scale target_records=50000 actual_records=50013 record_id=50013 total_us=1232.000 preflight_us=61.959 wal_write_sync_us=93.875 authoritative_apply_us=1075.667 ann_update_us=1017.542 ann_active=true
+persistent_scale target_records=50000 actual_records=50014 record_id=50014 total_us=1192.333 preflight_us=58.416 wal_write_sync_us=70.333 authoritative_apply_us=1062.417 ann_update_us=980.375 ann_active=true
+persistent_scale target_records=50000 actual_records=50015 record_id=50015 total_us=1295.500 preflight_us=58.667 wal_write_sync_us=140.792 authoritative_apply_us=1095.583 ann_update_us=1037.750 ann_active=true
+persistent_scale target_records=50000 actual_records=50016 record_id=50016 total_us=1298.875 preflight_us=61.667 wal_write_sync_us=114.833 authoritative_apply_us=1119.500 ann_update_us=1045.708 ann_active=true
+persistent_scale target_records=50000 actual_records=50017 record_id=50017 total_us=1144.125 preflight_us=61.375 wal_write_sync_us=68.833 authoritative_apply_us=1013.291 ann_update_us=953.500 ann_active=true
+persistent_scale target_records=50000 actual_records=50018 record_id=50018 total_us=1241.792 preflight_us=60.625 wal_write_sync_us=95.041 authoritative_apply_us=1085.000 ann_update_us=1024.292 ann_active=true
+persistent_scale target_records=50000 actual_records=50019 record_id=50019 total_us=1326.792 preflight_us=59.791 wal_write_sync_us=78.583 authoritative_apply_us=1187.459 ann_update_us=1126.375 ann_active=true
+persistent_scale target_records=50000 actual_records=50020 record_id=50020 total_us=1236.209 preflight_us=59.333 wal_write_sync_us=85.167 authoritative_apply_us=1089.167 ann_update_us=1022.750 ann_active=true
+persistent_scale_summary target_records=50000 samples=20 total_p50_us=1230.625 total_p99_us=1690.208 total_mean_us=1263.233 preflight_mean_us=62.904 wal_write_sync_mean_us=112.519 ann_update_mean_us=1020.438 ann_active_before=true
+persistent_scale_fixture_begin target_records=100000
+persistent_scale_infeasible target_records=100000 error=WAL corruption at byte 0: frame payload exceeds configured limit
+test tests::legacy_persistent_ann_writes_scale_at_100_1000_and_5000_records ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 88.81s
+

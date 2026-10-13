@@ -8,8 +8,8 @@
 use flume::{Receiver, Sender};
 use serde_json::Value;
 use sqring_memory::{
-    CacheLookup, CacheWrite, MemoryError, MemoryRecord, MemoryStore, MemoryStoreConfig, RecordId,
-    RecordInput, RetrievedRecord, ToolCallCacheKey,
+    CacheLookup, CacheWrite, MemoryCapacityLimits, MemoryError, MemoryRecord, MemoryStore,
+    MemoryStoreConfig, RecordId, RecordInput, RetrievedRecord, ToolCallCacheKey,
 };
 use sqring_persist::{PersistError, PersistentMemory};
 use std::{
@@ -64,6 +64,8 @@ pub struct ShardConfig {
     pub shard_count: NonZeroUsize,
     pub queue_capacity: NonZeroUsize,
     pub memory: MemoryStoreConfig,
+    /// Process-wide hard cardinality budgets, partitioned across shards.
+    pub capacity_limits: MemoryCapacityLimits,
 }
 
 impl ShardConfig {
@@ -79,6 +81,7 @@ impl ShardConfig {
             shard_count: NonZeroUsize::new(count).expect("a checked core count is nonzero"),
             queue_capacity,
             memory,
+            capacity_limits: MemoryCapacityLimits::default(),
         })
     }
 }
@@ -373,6 +376,14 @@ impl ShardedMemory {
                 available: cores.len(),
             });
         }
+        if config.capacity_limits.max_agents < config.shard_count.get()
+            || config.capacity_limits.max_total_records < config.shard_count.get()
+            || config.capacity_limits.max_total_bytes < config.shard_count.get()
+        {
+            return Err(ShardError::InvalidRoutingInput(
+                "process memory budgets must provide a positive agent, record, and byte quota per shard",
+            ));
+        }
 
         let mut endpoints = Vec::with_capacity(config.shard_count.get());
         let mut workers = Vec::with_capacity(config.shard_count.get());
@@ -383,8 +394,15 @@ impl ShardedMemory {
             let (sender, receiver) = flume::bounded(config.queue_capacity.get());
             let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
             let worker_status = status.clone();
-            let memory_config = config.memory.clone();
-            let shard_persistence = persistence_directory.clone();
+            let worker_config = ShardWorkerConfig {
+                memory: config.memory.clone(),
+                capacity_limits: partition_capacity_limits(
+                    config.capacity_limits,
+                    index,
+                    config.shard_count.get(),
+                ),
+                persistence_directory: persistence_directory.clone(),
+            };
             let worker = thread::Builder::new()
                 .name(format!("sqring-shard-{index}"))
                 .spawn(move || {
@@ -393,8 +411,7 @@ impl ShardedMemory {
                         core,
                         receiver,
                         worker_status,
-                        memory_config,
-                        shard_persistence,
+                        worker_config,
                         startup_tx,
                     )
                 })
@@ -810,8 +827,14 @@ fn stop_started_workers(endpoints: &[ShardEndpoint], workers: &mut Vec<JoinHandl
 }
 
 enum ShardStore {
-    Volatile(MemoryStore),
-    Persistent(PersistentMemory),
+    Volatile(Box<MemoryStore>),
+    Persistent(Box<PersistentMemory>),
+}
+
+struct ShardWorkerConfig {
+    memory: MemoryStoreConfig,
+    capacity_limits: MemoryCapacityLimits,
+    persistence_directory: Option<PathBuf>,
 }
 
 impl ShardStore {
@@ -832,10 +855,14 @@ fn shard_thread(
     core: core_affinity::CoreId,
     receiver: Receiver<Command>,
     status: Arc<ShardStatus>,
-    config: MemoryStoreConfig,
-    persistence_directory: Option<PathBuf>,
+    config: ShardWorkerConfig,
     startup: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
+    let ShardWorkerConfig {
+        memory: config,
+        capacity_limits,
+        persistence_directory,
+    } = config;
     status
         .affinity_pinned
         .store(core_affinity::set_for_current(core), Ordering::SeqCst);
@@ -862,17 +889,18 @@ fn shard_thread(
         };
         let store_result = match &persistence_directory {
             Some(directory) => runtime.block_on(async {
-                PersistentMemory::recover(
+                PersistentMemory::recover_with_capacity_limits(
                     config.clone(),
+                    capacity_limits,
                     directory,
                     u32::try_from(shard.0).expect("logical CPU count fits in u32"),
                     OffsetDateTime::now_utc(),
                 )
                 .await
-                .map(ShardStore::Persistent)
+                .map(|store| ShardStore::Persistent(Box::new(store)))
             }),
-            None => MemoryStore::new(config.clone())
-                .map(ShardStore::Volatile)
+            None => MemoryStore::new_with_capacity_limits(config.clone(), capacity_limits)
+                .map(|store| ShardStore::Volatile(Box::new(store)))
                 .map_err(PersistError::Memory),
         };
         let store = match store_result {
@@ -938,6 +966,27 @@ fn shard_thread(
     }
 }
 
+fn partition_capacity_limits(
+    total: MemoryCapacityLimits,
+    shard_index: usize,
+    shard_count: usize,
+) -> MemoryCapacityLimits {
+    fn partition(limit: usize, shard_index: usize, shard_count: usize) -> usize {
+        let base = limit / shard_count;
+        base + if shard_index < limit % shard_count {
+            1
+        } else {
+            0
+        }
+    }
+
+    MemoryCapacityLimits {
+        max_agents: partition(total.max_agents, shard_index, shard_count),
+        max_total_records: partition(total.max_total_records, shard_index, shard_count),
+        max_total_bytes: partition(total.max_total_bytes, shard_index, shard_count),
+    }
+}
+
 fn is_transient_recovery_error(error: &PersistError) -> bool {
     matches!(
         error,
@@ -986,6 +1035,15 @@ async fn run_generation(
 }
 
 enum Command {
+    #[cfg(test)]
+    DiagnosticRecord {
+        generation: u64,
+        input: RecordInput,
+        full_preflight: bool,
+        entered: std::sync::mpsc::SyncSender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+        reply: Sender<Result<(MemoryRecord, Duration), ShardError>>,
+    },
     Record {
         generation: u64,
         input: RecordInput,
@@ -1054,6 +1112,8 @@ impl Command {
             | Self::Snapshot { generation, .. } => Some(*generation),
             #[cfg(any(test, feature = "test-support"))]
             Self::RecordThenPanic { generation, .. } => Some(*generation),
+            #[cfg(test)]
+            Self::DiagnosticRecord { generation, .. } => Some(*generation),
             Self::Shutdown => None,
         }
     }
@@ -1075,6 +1135,8 @@ impl Command {
             Self::Snapshot { reply, .. } => drop(reply.send(Err(error()))),
             #[cfg(any(test, feature = "test-support"))]
             Self::RecordThenPanic { reply, .. } => drop(reply.send(Err(error()))),
+            #[cfg(test)]
+            Self::DiagnosticRecord { reply, .. } => drop(reply.send(Err(error()))),
             Self::Shutdown => {}
         }
     }
@@ -1087,6 +1149,43 @@ async fn dispatch(
     status: &ShardStatus,
 ) {
     match command {
+        #[cfg(test)]
+        Command::DiagnosticRecord {
+            input,
+            full_preflight,
+            entered,
+            release,
+            reply,
+            ..
+        } => {
+            entered.send(()).unwrap();
+            release.recv_timeout(Duration::from_secs(5)).unwrap();
+            let started = Instant::now();
+            let now = OffsetDateTime::now_utc();
+            let ShardStore::Persistent(store) = store else {
+                panic!("diagnostic requires persistence")
+            };
+            if full_preflight {
+                // Test-only emulation of the former whole-image path. The new
+                // immutable preview still runs inside record_at, so this is a
+                // controlled added-cost comparison, not an old-binary result.
+                let mut oracle = MemoryStore::from_image_for_validation(
+                    store.store().config().clone(),
+                    store.store().export_image_at(now),
+                    now,
+                )
+                .unwrap();
+                oracle.record_at(input.clone(), now).unwrap();
+                let _serialized = serde_json::to_vec(&serde_json::json!({
+                    "sequence":store.last_sequence()+1,"image":oracle.export_image_at(now)
+                }))
+                .unwrap();
+            }
+            let result = persistent_record_with_reserved_public_id(store, input, now, status)
+                .await
+                .map(|record| (record, started.elapsed()));
+            reply_completed(status, &reply, result);
+        }
         Command::Record {
             input,
             created_at,
@@ -1439,7 +1538,218 @@ mod tests {
             shard_count: NonZeroUsize::new(shard_count).unwrap(),
             queue_capacity: NonZeroUsize::new(64).unwrap(),
             memory: memory_config(),
+            capacity_limits: MemoryCapacityLimits::default(),
         }
+    }
+
+    #[test]
+    #[ignore = "same-shard queue-delay diagnostic; run explicitly in release mode"]
+    fn same_shard_read_delay_during_persistent_write() {
+        for size in [1_000, 5_000] {
+            let directory = tempfile::tempdir().unwrap();
+            let cfg = ShardConfig {
+                memory: MemoryStoreConfig {
+                    max_records: size + 30,
+                    max_vector_dimensions: 1_536,
+                    max_retrieve_limit: 10,
+                    hot_tier: None,
+                    ..memory_config()
+                },
+                ..shard_config(1)
+            };
+            let memory = ShardedMemory::new_persistent(cfg, directory.path()).unwrap();
+            for n in 0..size {
+                let mut input = RecordInput::new("writer", format!("fixture-{n}"));
+                input.vector = Some((0..1_536).map(|d| ((n + d) % 97) as f32 / 97.0).collect());
+                block_on(memory.record(input)).unwrap();
+            }
+            block_on(memory.record(RecordInput::new("reader", "known value"))).unwrap();
+            let endpoint = &memory.inner.endpoints[0];
+            for trial in 0..5 {
+                for full_preflight in [true, false] {
+                    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+                    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+                    let (write_tx, write_rx) = flume::bounded(1);
+                    let (read_tx, read_rx) = flume::bounded(1);
+                    let generation = endpoint.status.generation.load(Ordering::SeqCst);
+                    let mut input = RecordInput::new("writer", "measured");
+                    input.vector = Some(vec![0.5; 1_536]);
+                    endpoint
+                        .sender
+                        .send(Command::DiagnosticRecord {
+                            generation,
+                            input,
+                            full_preflight,
+                            entered: entered_tx,
+                            release: release_rx,
+                            reply: write_tx,
+                        })
+                        .unwrap();
+                    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    // The write handler is entered and gated. Queue a real read
+                    // behind it before releasing either measured path.
+                    let began = Instant::now();
+                    endpoint
+                        .sender
+                        .send(Command::Retrieve {
+                            generation,
+                            agent_id: "reader".into(),
+                            query_vector: None,
+                            limit: 1,
+                            reply: read_tx,
+                        })
+                        .unwrap();
+                    release_tx.send(()).unwrap();
+                    let read = read_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap()
+                        .unwrap();
+                    let read_delay = began.elapsed();
+                    assert_eq!(read[0].record.content, "known value");
+                    let (_, write_delay) = write_rx.recv().unwrap().unwrap();
+                    println!("same_shard_delay baseline_records={size} trial={} path={} write_us={:.3} queued_read_us={:.3}",
+                        trial+1, if full_preflight {"full_preflight_emulation"} else {"incremental"},
+                        write_delay.as_secs_f64()*1e6, read_delay.as_secs_f64()*1e6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn process_capacity_budget_partitions_exactly_without_borrowing() {
+        let total = MemoryCapacityLimits {
+            max_agents: 10,
+            max_total_records: 101,
+            max_total_bytes: 1003,
+        };
+        let quotas = (0..4)
+            .map(|index| partition_capacity_limits(total, index, 4))
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            quotas.iter().map(|quota| quota.max_agents).sum::<usize>(),
+            10
+        );
+        assert_eq!(
+            quotas
+                .iter()
+                .map(|quota| quota.max_total_records)
+                .sum::<usize>(),
+            101
+        );
+        assert_eq!(quotas[0].max_total_records, 26);
+        assert_eq!(quotas[1].max_total_records, 25);
+        assert_eq!(quotas[2].max_total_records, 25);
+        assert_eq!(quotas[3].max_total_records, 25);
+        assert_eq!(
+            quotas
+                .iter()
+                .map(|quota| quota.max_total_bytes)
+                .sum::<usize>(),
+            1003
+        );
+        assert_eq!(quotas[0].max_total_bytes, 251);
+        assert_eq!(quotas[1].max_total_bytes, 251);
+        assert_eq!(quotas[2].max_total_bytes, 251);
+        assert_eq!(quotas[3].max_total_bytes, 250);
+    }
+
+    #[test]
+    fn routed_memory_writes_enforce_the_shard_budget_and_delete_releases_it() {
+        let mut config = memory_config();
+        config.max_records = 8;
+        let memory = ShardedMemory::new(ShardConfig {
+            shard_count: NonZeroUsize::new(1).unwrap(),
+            queue_capacity: NonZeroUsize::new(8).unwrap(),
+            memory: config,
+            capacity_limits: MemoryCapacityLimits {
+                max_agents: 1,
+                max_total_records: 2,
+                max_total_bytes: 1_000_000,
+            },
+        })
+        .unwrap();
+        let first = block_on(memory.record(RecordInput::new("tenant-a", "kept"))).unwrap();
+        assert!(matches!(
+            block_on(memory.record(RecordInput::new("tenant-b", "denied"))),
+            Err(ShardError::Memory(MemoryError::CapacityExceeded {
+                resource: "agents per shard",
+                limit: 1,
+            }))
+        ));
+        assert_eq!(
+            block_on(memory.retrieve("tenant-a", None, 1)).unwrap()[0]
+                .record
+                .id,
+            first.id
+        );
+        assert!(block_on(memory.record_delete("tenant-a", first.id)).unwrap());
+        assert!(block_on(memory.record(RecordInput::new("tenant-b", "accepted"))).is_ok());
+    }
+
+    #[test]
+    fn concurrent_shards_cannot_exceed_partitioned_process_budget() {
+        let router = Router::new(NonZeroUsize::new(2).unwrap());
+        let find_agent = |shard: usize, start: usize| {
+            (start..)
+                .map(|index| format!("tenant-{index}"))
+                .find(|agent| router.shard_for_agent(agent).0 == shard)
+                .unwrap()
+        };
+        let shard_zero_a = find_agent(0, 0);
+        let shard_zero_b = find_agent(0, 10_000);
+        let shard_zero_c = find_agent(0, 20_000);
+        let shard_one = find_agent(1, 30_000);
+
+        let mut config = shard_config(2);
+        config.capacity_limits = MemoryCapacityLimits {
+            max_agents: 4,
+            max_total_records: 4,
+            max_total_bytes: 1_000_000,
+        };
+        let memory = ShardedMemory::new(config).unwrap();
+        let first_memory = memory.clone();
+        let first_agent = shard_zero_a.clone();
+        let first = thread::spawn(move || {
+            block_on(first_memory.record(RecordInput::new(first_agent, "first")))
+        });
+        let second_memory = memory.clone();
+        let second_agent = shard_one.clone();
+        let second = thread::spawn(move || {
+            block_on(second_memory.record(RecordInput::new(second_agent, "second")))
+        });
+        assert!(first.join().unwrap().is_ok());
+        assert!(second.join().unwrap().is_ok());
+        assert!(block_on(memory.record(RecordInput::new(shard_zero_b.clone(), "third",))).is_ok());
+
+        // Shard 0's two-agent/two-record slice is full, although shard 1's
+        // second agent slot and second record slot are still unused.
+        assert!(matches!(
+            block_on(memory.record(RecordInput::new(shard_zero_c, "rejected"))),
+            Err(ShardError::Memory(MemoryError::CapacityExceeded {
+                resource: "agents per shard",
+                limit: 2,
+            }))
+        ));
+        assert!(block_on(memory.record(RecordInput::new(shard_one.clone(), "fourth",))).is_ok());
+        assert_eq!(
+            block_on(memory.retrieve(&shard_one, None, 2))
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            block_on(memory.retrieve(&shard_zero_a, None, 1)).unwrap()[0]
+                .record
+                .agent_id,
+            shard_zero_a
+        );
+        assert_eq!(
+            block_on(memory.retrieve(&shard_one, None, 1)).unwrap()[0]
+                .record
+                .agent_id,
+            shard_one
+        );
     }
 
     fn diff_memory_config() -> MemoryStoreConfig {
@@ -1609,6 +1919,7 @@ mod tests {
                 shard_count: NonZeroUsize::new(1).unwrap(),
                 queue_capacity: NonZeroUsize::new(16).unwrap(),
                 memory: config,
+                capacity_limits: MemoryCapacityLimits::default(),
             }).unwrap();
             let base = OffsetDateTime::UNIX_EPOCH + TimeDuration::days(20_000);
 
@@ -1935,6 +2246,7 @@ mod tests {
             shard_count: NonZeroUsize::new(1).unwrap(),
             queue_capacity: NonZeroUsize::new(4).unwrap(),
             memory: config,
+            capacity_limits: MemoryCapacityLimits::default(),
         })
         .unwrap();
         assert_eq!(pool.shard_count(), 1);
@@ -2050,6 +2362,7 @@ mod tests {
             ShardConfig {
                 shard_count: NonZeroUsize::new(1).unwrap(),
                 queue_capacity: NonZeroUsize::new(128).unwrap(),
+                capacity_limits: MemoryCapacityLimits::default(),
                 memory: MemoryStoreConfig {
                     max_records: 128,
                     max_cache_entries: 16,
@@ -2100,6 +2413,7 @@ mod tests {
             ShardConfig {
                 shard_count: NonZeroUsize::new(1).unwrap(),
                 queue_capacity: NonZeroUsize::new(128).unwrap(),
+                capacity_limits: MemoryCapacityLimits::default(),
                 memory: MemoryStoreConfig {
                     max_records: 128,
                     max_cache_entries: 16,
@@ -2223,6 +2537,7 @@ mod tests {
             shard_count: NonZeroUsize::new(1).unwrap(),
             queue_capacity: NonZeroUsize::new(4).unwrap(),
             memory: memory_config(),
+            capacity_limits: MemoryCapacityLimits::default(),
         })
         .unwrap();
         sharded.inner.endpoints[0]
@@ -2248,6 +2563,7 @@ mod tests {
             shard_count: NonZeroUsize::new(1).unwrap(),
             queue_capacity: NonZeroUsize::new(4).unwrap(),
             memory: memory_config(),
+            capacity_limits: MemoryCapacityLimits::default(),
         })
         .unwrap();
         let high_water = &sharded.inner.endpoints[0].status.record_id_high_water;

@@ -1,0 +1,12 @@
+Command: SQRING_DIAGNOSTIC_TMPDIR='/Volumes/T7 Shield' cargo test --locked --offline --release -p sqring-persist --lib checkpoint_and_recovery_cost_at_declared_sizes -- --ignored --nocapture
+Host: macOS 27.0 / Darwin 27.0.0 / Apple M4 Pro / aarch64 / Monoio legacy.
+Method: production-format seeded snapshot; seed recovery is outside each reported checkpoint timer. One durable record is added before capture. Publication includes JSON encode, atomic file rewrite, sync and WAL compaction. Recovery includes snapshot read/validation and rebuilding derived ANN state. Exactly one run per N. Files were in a newly created temporary directory on T7 Shield.
+
+running 1 test
+checkpoint_cost records=1000 compact_two_decimals=false seed_file_bytes=11507128 capture_us=489 publish_us=75661 recovery_us=953305
+checkpoint_cost records=10000 compact_two_decimals=false seed_file_bytes=115090353 capture_us=6932 publish_us=603140 recovery_us=12701457
+checkpoint_cost records=50000 compact_two_decimals=true seed_file_bytes=422800208 capture_us=28180 publish_us=2004001 recovery_us=83347290
+test tests::legacy_checkpoint_and_recovery_cost_at_declared_sizes ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 198.47s
+
+Limitations: 50,000 uses rounded vectors and is a different condition; timings are not directly comparable to dense 1,000/10,000. Capture and publication run inside a single owner and delay dispatch, but a queued read was not timed in this run. No peak-RSS sample or WAL-tail recovery time was collected. These are local legacy numbers, not Linux io_uring RTO claims.

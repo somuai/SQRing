@@ -28,15 +28,19 @@ fn write_config(directory: &TempDir, address: SocketAddr) -> std::path::PathBuf 
             "max_connections": 2,
             "max_in_flight_requests": 1,
             "rate_limit": {
-                "burst": 2,
+                "burst": 1,
                 "tokens_per_second": 0.01,
                 "max_agents": 4,
-                "idle_ttl_seconds": 60
+                "idle_ttl_seconds": 60,
+                "global_burst": 100,
+                "global_tokens_per_second": 100.0,
+                "peer_burst": 7,
+                "peer_tokens_per_second": 0.01,
+                "max_peers": 4
             },
             "shutdown": {"grace_seconds": 5},
             "shard_count": 1,
-            "shard_queue_capacity": 8,
-            "local_agent_id": "goal8-test"
+            "shard_queue_capacity": 8
         }))
         .unwrap(),
     )
@@ -105,6 +109,24 @@ fn request(address: SocketAddr, path: &str, headers: &[(&str, &str)]) -> (u16, S
     try_request(address, path, headers).unwrap()
 }
 
+fn wait_for_in_flight(address: SocketAddr, expected: usize) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let (_, metrics) = request(address, "/metrics", &[]);
+        let observed = metrics.lines().find_map(|line| {
+            let mut fields = line.split_whitespace();
+            (fields.next() == Some("sqring_in_flight_requests"))
+                .then(|| fields.next()?.parse::<usize>().ok())
+                .flatten()
+        });
+        if observed == Some(expected) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("in-flight request gauge did not reach {expected} before deadline");
+}
+
 #[test]
 fn metrics_health_rate_limits_connection_backpressure_and_sigterm() {
     let directory = TempDir::new().unwrap();
@@ -134,18 +156,10 @@ fn metrics_health_rate_limits_connection_backpressure_and_sigterm() {
         "sqring_wal_write_latency_seconds",
         "sqring_snapshot_duration_seconds",
         "sqring_runtime_operations",
+        "sqring_memory_byte_capacity_rejections_total",
     ] {
         assert!(metrics.contains(family), "missing {family}: {metrics}");
     }
-
-    let headers = [("x-sqring-agent-id", "tenant-a")];
-    assert_eq!(request(address, "/mcp", &headers).0, 406);
-    assert_eq!(request(address, "/mcp", &headers).0, 406);
-    assert_eq!(request(address, "/mcp", &headers).0, 429);
-    assert_ne!(
-        request(address, "/mcp", &[("x-sqring-agent-id", "tenant-b")]).0,
-        429
-    );
 
     let mut slow = TcpStream::connect(address).unwrap();
     write!(
@@ -154,7 +168,9 @@ fn metrics_health_rate_limits_connection_backpressure_and_sigterm() {
     )
     .unwrap();
     slow.flush().unwrap();
-    thread::sleep(Duration::from_millis(50));
+    // Synchronize on the production admission gauge rather than assuming a
+    // fixed sleep is long enough for the server to parse the partial request.
+    wait_for_in_flight(address, 1);
     assert_eq!(
         request(
             address,
@@ -165,7 +181,33 @@ fn metrics_health_rate_limits_connection_backpressure_and_sigterm() {
         503
     );
     drop(slow);
-    thread::sleep(Duration::from_millis(50));
+    wait_for_in_flight(address, 0);
+
+    // A fresh agent ID receives its own tenant bucket; the peer ceiling then
+    // rejects ID rotation. These requests happen only after the independent
+    // in-flight overload assertion above, so 429 and 503 remain distinguishable.
+    let headers = [("x-sqring-agent-id", "tenant-a")];
+    assert_eq!(request(address, "/mcp", &headers).0, 406);
+    assert_eq!(request(address, "/mcp", &headers).0, 429);
+    let mut peer_ceiling_hit = false;
+    for index in 0..32 {
+        let rotated_agent = format!("rotated-{index}");
+        let status = request(
+            address,
+            "/mcp",
+            &[("x-sqring-agent-id", rotated_agent.as_str())],
+        )
+        .0;
+        if status == 429 {
+            peer_ceiling_hit = true;
+            break;
+        }
+        assert_eq!(status, 406, "unexpected response for fresh agent ID");
+    }
+    assert!(
+        peer_ceiling_hit,
+        "the high peer ceiling must reject a caller rotating agent IDs"
+    );
 
     let held_a = TcpStream::connect(address).unwrap();
     let held_b = TcpStream::connect(address).unwrap();

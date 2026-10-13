@@ -41,6 +41,9 @@ pub struct DeploymentConfig {
     pub shard_count: Option<usize>,
     #[serde(default = "default_queue_capacity")]
     pub shard_queue_capacity: usize,
+    /// Legacy config key kept loadable for compatibility; HTTP admission now
+    /// uses the TCP peer address, because this value is not an authenticated
+    /// caller identity.
     #[serde(default)]
     pub local_agent_id: Option<String>,
 }
@@ -48,6 +51,8 @@ pub struct DeploymentConfig {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RateLimitConfig {
+    /// Per-agent burst, keyed by authenticated principal plus agent ID when a
+    /// trusted principal is available, otherwise by the client agent ID.
     #[serde(default = "default_rate_capacity")]
     pub burst: u64,
     #[serde(default = "default_rate_per_second")]
@@ -56,6 +61,22 @@ pub struct RateLimitConfig {
     pub max_agents: usize,
     #[serde(default = "default_agent_idle_seconds")]
     pub idle_ttl_seconds: u64,
+    /// Process-wide ceiling shared by all peer IPs and agent IDs.
+    #[serde(default = "default_global_rate_capacity")]
+    pub global_burst: u64,
+    /// Refill rate for the process-wide ceiling, in requests per second.
+    #[serde(default = "default_global_rate_per_second")]
+    pub global_tokens_per_second: f64,
+    /// High per-peer burst ceiling. This is deliberately independent of the
+    /// client-selected agent namespace so rotating agent IDs cannot bypass it.
+    #[serde(default = "default_peer_rate_capacity")]
+    pub peer_burst: u64,
+    /// Refill rate for one TCP peer IP.
+    #[serde(default = "default_peer_rate_per_second")]
+    pub peer_tokens_per_second: f64,
+    /// Maximum peer-IP buckets retained at once. Idle entries also expire.
+    #[serde(default = "default_max_peers")]
+    pub max_peers: usize,
 }
 
 impl Default for RateLimitConfig {
@@ -65,6 +86,11 @@ impl Default for RateLimitConfig {
             tokens_per_second: default_rate_per_second(),
             max_agents: default_max_agents(),
             idle_ttl_seconds: default_agent_idle_seconds(),
+            global_burst: default_global_rate_capacity(),
+            global_tokens_per_second: default_global_rate_per_second(),
+            peer_burst: default_peer_rate_capacity(),
+            peer_tokens_per_second: default_peer_rate_per_second(),
+            max_peers: default_max_peers(),
         }
     }
 }
@@ -79,6 +105,12 @@ pub struct ShutdownConfig {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryDeploymentConfig {
+    #[serde(default = "default_max_agents")]
+    pub max_agents: usize,
+    #[serde(default = "default_max_total_records")]
+    pub max_total_records: usize,
+    #[serde(default = "default_max_total_bytes")]
+    pub max_total_bytes: usize,
     #[serde(default = "default_max_records")]
     pub max_records_per_agent: usize,
     #[serde(default = "default_max_cache_entries")]
@@ -98,6 +130,9 @@ pub struct MemoryDeploymentConfig {
 impl Default for MemoryDeploymentConfig {
     fn default() -> Self {
         Self {
+            max_agents: default_max_agents(),
+            max_total_records: default_max_total_records(),
+            max_total_bytes: default_max_total_bytes(),
             max_records_per_agent: default_max_records(),
             max_cache_entries: default_max_cache_entries(),
             max_vector_dimensions: default_max_vector_dimensions(),
@@ -141,6 +176,21 @@ fn default_max_agents() -> usize {
 fn default_agent_idle_seconds() -> u64 {
     300
 }
+fn default_global_rate_capacity() -> u64 {
+    1_000
+}
+fn default_global_rate_per_second() -> f64 {
+    500.0
+}
+fn default_peer_rate_capacity() -> u64 {
+    10_000
+}
+fn default_peer_rate_per_second() -> f64 {
+    1_000.0
+}
+fn default_max_peers() -> usize {
+    10_000
+}
 fn default_shutdown_seconds() -> u64 {
     30
 }
@@ -149,6 +199,12 @@ fn default_queue_capacity() -> usize {
 }
 fn default_max_records() -> usize {
     10_000
+}
+fn default_max_total_records() -> usize {
+    100_000
+}
+fn default_max_total_bytes() -> usize {
+    1024 * 1024 * 1024
 }
 fn default_max_cache_entries() -> usize {
     10_000
@@ -207,13 +263,50 @@ impl DeploymentConfig {
         if self.rate_limit.idle_ttl_seconds == 0 {
             return Err("rate_limit.idle_ttl_seconds must be positive".into());
         }
+        if self.rate_limit.global_burst == 0 {
+            return Err("rate_limit.global_burst must be positive".into());
+        }
+        if !self.rate_limit.global_tokens_per_second.is_finite()
+            || self.rate_limit.global_tokens_per_second <= 0.0
+        {
+            return Err("rate_limit.global_tokens_per_second must be finite and positive".into());
+        }
+        NonZeroUsize::new(self.rate_limit.max_peers)
+            .ok_or_else(|| "rate_limit.max_peers must be positive".to_string())?;
+        if self.rate_limit.peer_burst == 0 {
+            return Err("rate_limit.peer_burst must be positive".into());
+        }
+        if !self.rate_limit.peer_tokens_per_second.is_finite()
+            || self.rate_limit.peer_tokens_per_second <= 0.0
+        {
+            return Err("rate_limit.peer_tokens_per_second must be finite and positive".into());
+        }
         if self.shutdown.grace_seconds == 0 {
             return Err("shutdown.grace_seconds must be positive".into());
         }
         if self.shard_count == Some(0) {
             return Err("shard_count must be positive when present".into());
         }
+        let shard_count = self.shard_count.unwrap_or(1);
+        if self.memory.max_agents < shard_count
+            || self.memory.max_total_records < shard_count
+            || self.memory.max_total_bytes < shard_count
+        {
+            return Err(
+                "memory.max_agents, memory.max_total_records, and memory.max_total_bytes must each provide a positive budget per shard".into(),
+            );
+        }
+        if self
+            .local_agent_id
+            .as_ref()
+            .is_some_and(|agent| agent.is_empty() || agent.len() > 256)
+        {
+            return Err("local_agent_id must contain 1..=256 bytes".into());
+        }
         if [
+            self.memory.max_agents,
+            self.memory.max_total_records,
+            self.memory.max_total_bytes,
             self.memory.max_records_per_agent,
             self.memory.max_cache_entries,
             self.memory.max_vector_dimensions,
@@ -225,13 +318,6 @@ impl DeploymentConfig {
             || self.memory.hot_ttl_seconds == 0
         {
             return Err("all memory capacities and TTLs must be positive".into());
-        }
-        if self
-            .local_agent_id
-            .as_ref()
-            .is_some_and(|agent| agent.is_empty() || agent.len() > 256)
-        {
-            return Err("local_agent_id must contain 1..=256 bytes".into());
         }
         Ok(())
     }
@@ -252,63 +338,156 @@ struct Bucket {
 #[derive(Debug)]
 pub struct AgentRateLimiter {
     config: RateLimitConfig,
-    buckets: Mutex<HashMap<String, Bucket>>,
+    agent_buckets: Mutex<HashMap<String, Bucket>>,
+    peer_buckets: Mutex<HashMap<String, Bucket>>,
+    global_bucket: Mutex<Bucket>,
 }
 
 impl AgentRateLimiter {
     pub fn new(config: RateLimitConfig) -> Self {
         Self {
+            global_bucket: Mutex::new(Bucket {
+                tokens: config.global_burst as f64,
+                last_seen: Duration::ZERO,
+            }),
             config,
-            buckets: Mutex::new(HashMap::new()),
+            agent_buckets: Mutex::new(HashMap::new()),
+            peer_buckets: Mutex::new(HashMap::new()),
         }
     }
 
-    pub fn check_at(&self, agent_id: &str, now: Duration) -> RateLimitDecision {
-        let mut buckets = self.buckets.lock().expect("rate-limit mutex poisoned");
+    /// Checks the global, peer-IP, and per-agent budgets as one atomic
+    /// admission decision. `authenticated_principal` must only be supplied by
+    /// a future/outer authentication layer that has validated the credential;
+    /// an arbitrary bearer header is never trusted here.
+    pub fn check_request_at(
+        &self,
+        peer_identity: &str,
+        agent_id: &str,
+        authenticated_principal: Option<&str>,
+        now: Duration,
+    ) -> RateLimitDecision {
+        let mut global = self
+            .global_bucket
+            .lock()
+            .expect("global rate-limit mutex poisoned");
+        let mut peers = self
+            .peer_buckets
+            .lock()
+            .expect("peer rate-limit mutex poisoned");
+        let mut agents = self
+            .agent_buckets
+            .lock()
+            .expect("agent rate-limit mutex poisoned");
         let idle_ttl = Duration::from_secs(self.config.idle_ttl_seconds);
-        buckets.retain(|_, bucket| now.saturating_sub(bucket.last_seen) < idle_ttl);
+        peers.retain(|_, bucket| now.saturating_sub(bucket.last_seen) < idle_ttl);
+        agents.retain(|_, bucket| now.saturating_sub(bucket.last_seen) < idle_ttl);
+        evict_oldest_if_full(&mut peers, peer_identity, self.config.max_peers);
 
-        if !buckets.contains_key(agent_id) && buckets.len() == self.config.max_agents {
-            if let Some(oldest) = buckets
-                .iter()
-                .min_by_key(|(_, bucket)| bucket.last_seen)
-                .map(|(agent, _)| agent.clone())
-            {
-                buckets.remove(&oldest);
-            }
-        }
-
-        let bucket = buckets.entry(agent_id.to_owned()).or_insert(Bucket {
+        let agent_key = match authenticated_principal {
+            Some(principal) => format!("principal:{principal}\u{1f}agent:{agent_id}"),
+            None => format!("agent:{agent_id}"),
+        };
+        evict_oldest_if_full(&mut agents, &agent_key, self.config.max_agents);
+        let peer = peers.entry(peer_identity.to_owned()).or_insert(Bucket {
+            tokens: self.config.peer_burst as f64,
+            last_seen: now,
+        });
+        let agent = agents.entry(agent_key).or_insert(Bucket {
             tokens: self.config.burst as f64,
             last_seen: now,
         });
-        let elapsed = now.saturating_sub(bucket.last_seen).as_secs_f64();
-        bucket.tokens =
-            (bucket.tokens + elapsed * self.config.tokens_per_second).min(self.config.burst as f64);
-        bucket.last_seen = now;
-        if bucket.tokens >= 1.0 {
-            bucket.tokens -= 1.0;
+        refill_bucket(
+            peer,
+            now,
+            self.config.peer_tokens_per_second,
+            self.config.peer_burst as f64,
+        );
+        refill_bucket(
+            agent,
+            now,
+            self.config.tokens_per_second,
+            self.config.burst as f64,
+        );
+        refill_bucket(
+            &mut global,
+            now,
+            self.config.global_tokens_per_second,
+            self.config.global_burst as f64,
+        );
+        peer.last_seen = now;
+        agent.last_seen = now;
+        global.last_seen = now;
+        if peer.tokens >= 1.0 && agent.tokens >= 1.0 && global.tokens >= 1.0 {
+            peer.tokens -= 1.0;
+            agent.tokens -= 1.0;
+            global.tokens -= 1.0;
             RateLimitDecision {
                 allowed: true,
                 retry_after: Duration::ZERO,
             }
         } else {
+            let peer_wait = if peer.tokens < 1.0 {
+                (1.0 - peer.tokens) / self.config.peer_tokens_per_second
+            } else {
+                0.0
+            };
+            let agent_wait = if agent.tokens < 1.0 {
+                (1.0 - agent.tokens) / self.config.tokens_per_second
+            } else {
+                0.0
+            };
+            let global_wait = if global.tokens < 1.0 {
+                (1.0 - global.tokens) / self.config.global_tokens_per_second
+            } else {
+                0.0
+            };
             RateLimitDecision {
                 allowed: false,
-                retry_after: Duration::from_secs_f64(
-                    (1.0 - bucket.tokens) / self.config.tokens_per_second,
-                ),
+                retry_after: Duration::from_secs_f64(peer_wait.max(agent_wait).max(global_wait)),
             }
         }
     }
 
+    /// Compatibility helper for deterministic unit tests.
+    #[cfg(test)]
+    pub fn check_at(&self, identity: &str, now: Duration) -> RateLimitDecision {
+        self.check_request_at(identity, identity, None, now)
+    }
+
     #[cfg(test)]
     fn tracked_agents(&self) -> usize {
-        self.buckets
+        self.agent_buckets
             .lock()
             .expect("rate-limit mutex poisoned")
             .len()
     }
+
+    #[cfg(test)]
+    fn tracked_peers(&self) -> usize {
+        self.peer_buckets
+            .lock()
+            .expect("peer rate-limit mutex poisoned")
+            .len()
+    }
+}
+
+fn evict_oldest_if_full(buckets: &mut HashMap<String, Bucket>, key: &str, max_entries: usize) {
+    if buckets.contains_key(key) || buckets.len() < max_entries {
+        return;
+    }
+    if let Some(oldest) = buckets
+        .iter()
+        .min_by_key(|(_, bucket)| bucket.last_seen)
+        .map(|(key, _)| key.clone())
+    {
+        buckets.remove(&oldest);
+    }
+}
+
+fn refill_bucket(bucket: &mut Bucket, now: Duration, rate: f64, capacity: f64) {
+    let elapsed = now.saturating_sub(bucket.last_seen).as_secs_f64();
+    bucket.tokens = (bucket.tokens + elapsed * rate).min(capacity);
 }
 
 #[derive(Clone)]
@@ -318,6 +497,7 @@ pub struct AppMetrics {
     pub in_flight: IntGauge,
     pub connection_events: IntCounterVec,
     pub rate_limit_events: IntCounterVec,
+    pub memory_byte_capacity_rejections: IntGauge,
     pub shard_ready: IntGaugeVec,
     pub shard_processed: IntGaugeVec,
     pub shard_generation: IntGaugeVec,
@@ -340,6 +520,10 @@ impl AppMetrics {
         let rate_limit_events = IntCounterVec::new(
             Opts::new("sqring_rate_limit_events", "Per-agent limiter outcomes"),
             &["outcome"],
+        )?;
+        let memory_byte_capacity_rejections = IntGauge::new(
+            "sqring_memory_byte_capacity_rejections_total",
+            "Native memory writes rejected by the accounted byte budget",
         )?;
         let shard_ready = IntGaugeVec::new(
             Opts::new("sqring_shard_ready", "Shard readiness"),
@@ -398,6 +582,7 @@ impl AppMetrics {
         registry.register(Box::new(in_flight.clone()))?;
         registry.register(Box::new(connection_events.clone()))?;
         registry.register(Box::new(rate_limit_events.clone()))?;
+        registry.register(Box::new(memory_byte_capacity_rejections.clone()))?;
         registry.register(Box::new(shard_ready.clone()))?;
         registry.register(Box::new(shard_processed.clone()))?;
         registry.register(Box::new(shard_generation.clone()))?;
@@ -414,6 +599,7 @@ impl AppMetrics {
             in_flight,
             connection_events,
             rate_limit_events,
+            memory_byte_capacity_rejections,
             shard_ready,
             shard_processed,
             shard_generation,
@@ -426,6 +612,8 @@ impl AppMetrics {
     }
 
     pub fn encode(&self) -> Result<String, prometheus::Error> {
+        self.memory_byte_capacity_rejections
+            .set(sqring_memory::byte_capacity_rejections_total().min(i64::MAX as u64) as i64);
         let operations = monoio::utils::runtime_operation_stats();
         self.runtime_ops
             .with_label_values(&["io_uring", "accepted"])
@@ -449,7 +637,6 @@ pub struct AdmissionController {
 pub struct HttpControl {
     pub metrics: AppMetrics,
     pub admission: AdmissionController,
-    pub default_agent_id: String,
     started: Instant,
     readiness: Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -458,13 +645,11 @@ impl HttpControl {
     pub fn new(
         metrics: AppMetrics,
         admission: AdmissionController,
-        default_agent_id: String,
         readiness: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         Self {
             metrics,
             admission,
-            default_agent_id,
             started: Instant::now(),
             readiness,
         }
@@ -547,8 +732,17 @@ impl AdmissionController {
         Some(operation.await)
     }
 
-    pub fn rate_limit_at(&self, agent_id: &str, now: Duration) -> RateLimitDecision {
-        let decision = self.inner.limiter.check_at(agent_id, now);
+    pub fn rate_limit_request_at(
+        &self,
+        peer_ip: &str,
+        agent_id: &str,
+        authenticated_principal: Option<&str>,
+        now: Duration,
+    ) -> RateLimitDecision {
+        let decision =
+            self.inner
+                .limiter
+                .check_request_at(peer_ip, agent_id, authenticated_principal, now);
         self.inner
             .metrics
             .rate_limit_events
@@ -604,6 +798,11 @@ mod tests {
             tokens_per_second: rate,
             max_agents: agents,
             idle_ttl_seconds: 10,
+            global_burst: burst.saturating_mul(agents as u64),
+            global_tokens_per_second: rate * agents as f64,
+            peer_burst: burst.saturating_mul(agents as u64),
+            peer_tokens_per_second: rate * agents as f64,
+            max_peers: agents,
         })
     }
 
@@ -629,7 +828,77 @@ mod tests {
                     .allowed
             );
             assert!(limiter.tracked_agents() <= 3);
+            assert!(limiter.tracked_peers() <= 3);
         }
+    }
+
+    #[test]
+    fn same_peer_agents_have_fair_buckets_and_peer_ceiling_still_bounds_rotation() {
+        let limiter = AgentRateLimiter::new(RateLimitConfig {
+            burst: 2,
+            tokens_per_second: 1.0,
+            max_agents: 8,
+            idle_ttl_seconds: 10,
+            global_burst: 100,
+            global_tokens_per_second: 100.0,
+            peer_burst: 4,
+            peer_tokens_per_second: 1.0,
+            max_peers: 4,
+        });
+        for agent in ["codex", "opencode"] {
+            for _ in 0..2 {
+                assert!(
+                    limiter
+                        .check_request_at("127.0.0.1", agent, None, Duration::ZERO)
+                        .allowed
+                );
+            }
+        }
+        assert!(
+            !limiter
+                .check_request_at("127.0.0.1", "rotated-id", None, Duration::ZERO)
+                .allowed
+        );
+    }
+
+    #[test]
+    fn only_a_validated_principal_is_used_to_scope_an_agent_bucket() {
+        let limiter = limiter(1, 1.0, 8);
+        assert!(
+            limiter
+                .check_request_at("127.0.0.1", "codex", Some("principal-a"), Duration::ZERO)
+                .allowed
+        );
+        assert!(
+            !limiter
+                .check_request_at("127.0.0.1", "codex", Some("principal-a"), Duration::ZERO)
+                .allowed
+        );
+        assert!(
+            limiter
+                .check_request_at("127.0.0.1", "codex", Some("principal-b"), Duration::ZERO)
+                .allowed
+        );
+    }
+
+    #[test]
+    fn global_rate_ceiling_is_shared_across_peer_buckets() {
+        let limiter = AgentRateLimiter::new(RateLimitConfig {
+            burst: 10,
+            tokens_per_second: 10.0,
+            max_agents: 16,
+            idle_ttl_seconds: 10,
+            global_burst: 2,
+            global_tokens_per_second: 1.0,
+            peer_burst: 10,
+            peer_tokens_per_second: 10.0,
+            max_peers: 16,
+        });
+        assert!(limiter.check_at("127.0.0.1", Duration::ZERO).allowed);
+        assert!(limiter.check_at("127.0.0.2", Duration::ZERO).allowed);
+        let denied = limiter.check_at("127.0.0.3", Duration::ZERO);
+        assert!(!denied.allowed);
+        assert_eq!(denied.retry_after, Duration::from_secs(1));
     }
 
     proptest! {
@@ -700,6 +969,22 @@ mod tests {
         let _high_first = high.try_connection().unwrap();
         let _high_second = high.try_connection().unwrap();
         assert!(high.try_connection().is_some());
+    }
+
+    #[test]
+    fn config_exposes_native_memory_process_budgets() {
+        let config: DeploymentConfig = serde_json::from_slice(
+            br#"{"version":1,"shard_count":4,"memory":{"max_agents":12,"max_total_records":100}}"#,
+        )
+        .unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.memory.max_agents, 12);
+        assert_eq!(config.memory.max_total_records, 100);
+
+        let too_small: DeploymentConfig =
+            serde_json::from_slice(br#"{"version":1,"shard_count":4,"memory":{"max_agents":3}}"#)
+                .unwrap();
+        assert!(too_small.validate().is_err());
     }
 
     #[test]

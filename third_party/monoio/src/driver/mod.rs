@@ -30,7 +30,7 @@ static NEXT_DRIVER_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn next_driver_id() -> u64 {
     NEXT_DRIVER_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .expect("monoio driver identity exhausted")
 }
 

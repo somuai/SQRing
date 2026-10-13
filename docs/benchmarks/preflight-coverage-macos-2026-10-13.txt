@@ -1,0 +1,50 @@
+info: cargo-llvm-cov currently setting cfg(coverage); you can opt-out it by passing --no-cfg-coverage
+   Compiling sqring-memory v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-memory)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.28s
+     Running unittests src/lib.rs (target/llvm-cov-target/debug/deps/sqring_memory-8d3ea8980b560b2d)
+
+running 36 tests
+test tests::cosine_similarity_rejects_mismatched_lengths ... ok
+test tests::cache_rejects_invalid_inputs_and_clocked_conveniences_work ... ok
+test tests::authoritative_expiry_wins_over_hot_tier_and_explicit_purge ... ok
+test tests::cache_uses_canonical_keys_and_replaces_existing_entries ... ok
+test tests::ann_failure_is_derived_state_and_falls_back_to_exact_search ... ok
+test tests::cache_expires_evicts_and_deletes_deterministically ... ok
+test tests::image_import_rejects_corrupt_derived_state_inputs ... ok
+test tests::image_restore_fails_closed_when_shard_budget_is_exceeded ... ok
+test tests::per_agent_retention_never_evicts_or_blocks_another_tenant ... ok
+test tests::per_agent_retention_rollover_keeps_writing_at_shard_record_cap ... ok
+test tests::hot_and_uncached_reads_return_identical_data ... ok
+test tests::canonical_cache_identity_ignores_nested_member_order ... ok
+test tests::public_memory_value_types_round_trip_through_the_persistence_contract ... ok
+test tests::image_import_rejects_every_authoritative_invariant_and_skips_expired_cache ... ok
+test tests::mutation_previews_are_read_only_and_snapshot_counters_track_cache_lifecycle ... ok
+test tests::image_round_trip_rebuilds_indexes_and_omits_expired_cache_and_hot_state ... ok
+test tests::per_agent_retention_rolls_old_records_off_without_failing_writes ... ok
+test tests::public_value_contracts_preserve_fields_and_result_semantics ... ok
+test tests::rss_vs_accounted_bytes_1536_dimensions ... ignored, RSS diagnostic in fresh subprocesses; run explicitly in release mode
+test tests::record_id_exhaustion_remains_a_terminal_error ... ok
+test tests::record_and_recent_retrieval_are_agent_scoped_and_chronological ... ok
+test tests::record_validation_fails_without_mutation ... ok
+test tests::record_delete_is_tenant_scoped_and_cleans_up_embeddings ... ok
+test tests::retrieve_validates_limits_and_embedding_dimensions ... ok
+test tests::byte_budget_charges_vector_and_ann_estimate_and_delete_releases_budget ... ok
+test tests::validation_helpers_reject_every_publicly_invalid_boundary ... ok
+test tests::semantic_retrieval_ranks_vectors_and_handles_zero_vectors ... ok
+test tests::shard_agent_and_record_caps_reject_growth_and_delete_releases_capacity ... ok
+test tests::record_removals_prune_agent_index_so_retrieve_fills_its_limit ... ok
+test tests::vector_recording_is_atomic_and_agent_dimensions_are_independent ... ok
+test tests::recent_retrieval_is_reverse_append_order ... ok
+test tests::hot_tier_capacity_is_tuned_against_agent_memory_accesses ... ok
+test tests::shadow_ann_serves_exact_until_complete_and_activation_is_one_insert ... ok
+test tests::validation_image_copy_preserves_rules_without_maintaining_ann ... ok
+test tests::ann_activates_only_above_exact_fallback_and_tracks_removal ... ok
+test tests::ann_results_retain_high_recall_against_exact_ground_truth ... ok
+
+test result: ok. 35 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+Filename                                                                   Regions    Missed Regions     Cover   Functions  Missed Functions  Executed       Lines      Missed Lines     Cover    Branches   Missed Branches     Cover
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-memory/src/lib.rs        4302               172    96.00%         170                10    94.12%        2678               105    96.08%           0                 0         -
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+TOTAL                                                                         4302               172    96.00%         170                10    94.12%        2678               105    96.08%           0                 0         -

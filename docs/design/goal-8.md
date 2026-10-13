@@ -9,6 +9,27 @@ tracing context, rate-limit state, and shutdown state are shared control-plane
 objects; they do not move a `MemoryStore` across threads or introduce another
 async runtime.
 
+## Process-wide native-memory cardinality limits
+
+Deployment configuration exposes `memory.max_agents` and
+`memory.max_total_records` (defaults: 10,000 and 100,000). `ShardConfig`
+partitions each process-wide total deterministically across the fixed shard
+topology. A shard rejects creation of a new agent or record when its local
+slice is full, returning typed `CapacityExceeded` to the MCP caller. Deletes
+free record and agent slots; per-agent retention continues to evict only that
+agent's oldest record. Quotas are not borrowed between shards, so a skewed
+shard can reject writes while another has spare capacity; this is the
+deliberate tradeoff for avoiding shared hot-path counters and reservation
+rollback races. Persistent startup and shard restart replay the same quota and
+fail closed if recovered state exceeds it.
+For persistent shards, the JSON snapshot payload has an additional 512 MiB
+per-shard format limit. Its exact post-write size is checked before the WAL
+append. Agent, record, accounted-byte, and serialized-snapshot limits are
+independent upper bounds; 100,000 records is reachable with small records,
+but 1,536-dimensional dense JSON vectors reach the snapshot limit first.
+See [snapshot capacity reconciliation](snapshot-capacity-reconciliation.md)
+for the measured fixture boundary and the format alternatives.
+
 Production HTTP deployment settings are represented by a versioned `DeploymentConfig`
 loaded from a JSON file named by `--config`. Existing command-line invocations
 remain valid as compatibility modes. Every production HTTP tuning value has a
@@ -30,14 +51,19 @@ Admission is bounded at three layers:
    body parsing or dispatch. Exhaustion receives `503` with `Retry-After`;
    permits are released by RAII on every response, parse error, disconnect,
    and panic-unwind path.
-3. A per-agent token bucket is charged after the caller identity is known and
-   before dispatch. Production HTTP uses a bounded `x-sqring-agent-id` header.
-   The current stdio gateway is one configured local caller rather than a
+3. A per-peer-IP token bucket and an additional process-wide token bucket are
+   charged before dispatch. `x-sqring-agent-id` is client-selected application
+   data, not an authenticated principal, and therefore cannot be used as the
+   abuse-resistant limiter key. The peer bucket map remains bounded by
+   `max_agents` and idle TTL; global burst/refill limits cap aggregate ingress.
+   Clients sharing a NAT or reverse proxy share a peer bucket; do not trust
+   forwarded identity headers unless a trusted-proxy/authentication contract
+   exists. The current stdio gateway is one configured local caller rather than a
    multi-tenant listener; its shard queues remain bounded, while tenant rate
    limiting applies at the production HTTP ingress. Rejected HTTP callers
    receive `429` and a bounded retry delay. Token
-   state has a configured maximum number of agents and idle TTL; it cannot
-   grow without bound under attacker-controlled agent IDs.
+   state has a configured maximum number of peer buckets and idle TTL; it
+   cannot grow without bound under attacker-controlled agent IDs.
 
 The shard queues remain the final bounded layer. Admission does not enlarge or
 replace their existing bounded channels. The connection-burst test first holds

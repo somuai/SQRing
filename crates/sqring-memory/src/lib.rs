@@ -7,8 +7,10 @@
 use std::{
     collections::{BTreeMap, HashMap},
     marker::PhantomData,
+    mem::size_of,
     rc::Rc,
-    time::Duration,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant as StdInstant},
 };
 
 use mini_moka::unsync::Cache as HotCache;
@@ -20,6 +22,29 @@ use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
 
 pub type RecordId = u64;
 
+/// Hard cardinality limits owned by one memory-store shard.
+///
+/// A multi-shard process partitions its configured process budget into these
+/// local limits before constructing stores, avoiding shared write-path state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryCapacityLimits {
+    pub max_agents: usize,
+    pub max_total_records: usize,
+    /// Accounted logical bytes for records, metadata, embeddings, cache
+    /// payloads, and a conservative estimate of ANN storage.
+    pub max_total_bytes: usize,
+}
+
+impl Default for MemoryCapacityLimits {
+    fn default() -> Self {
+        Self {
+            max_agents: 10_000,
+            max_total_records: 100_000,
+            max_total_bytes: 1024 * 1024 * 1024,
+        }
+    }
+}
+
 /// Exact search remains preferable through the largest measured passing row.
 /// Goal 10's Linux baseline first failed at 5,000 records, so agents switch to
 /// the derived ANN accelerator only after the 1,000-record exact-search row.
@@ -29,6 +54,18 @@ const ANN_EXPANSION_ADD: usize = 256;
 const ANN_EXPANSION_SEARCH: usize = 512;
 const ANN_MIN_CANDIDATES: usize = 512;
 const ANN_CANDIDATE_MULTIPLIER: usize = 32;
+const ANN_ESTIMATED_NODE_OVERHEAD_BYTES: usize = 128 + ANN_CONNECTIVITY * 2 * size_of::<u64>();
+// Local RSS calibration (100/1,000/5,000 x 1,536-d vectors) observed up to
+// 1.9954 x the original logical record estimate. Charge 3 x for headroom;
+// this remains an accounting budget, not a hard allocator/RSS bound.
+const RECORD_MEMORY_SAFETY_FACTOR: usize = 3;
+static BYTE_CAPACITY_REJECTIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Process-local count of memory byte-budget rejections, suitable for
+/// exporting through the server's Prometheus adapter.
+pub fn byte_capacity_rejections_total() -> u64 {
+    BYTE_CAPACITY_REJECTIONS.load(Ordering::Relaxed)
+}
 
 /// Retention and resource limits for the in-memory reference implementation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +213,25 @@ pub struct MemoryStoreImage {
     pub cache: Vec<StoredCacheEntry>,
 }
 
+/// O(1) snapshot-size accounting state for persistence preflight. Entry byte
+/// counts are exact `serde_json` lengths; punctuation/envelope bytes are added
+/// by `sqring-persist` for its snapshot wrapper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryImageSize {
+    pub next_record_id: RecordId,
+    pub record_count: usize,
+    pub record_entry_bytes: usize,
+    pub cache_count: usize,
+    pub cache_entry_bytes: usize,
+}
+
+/// Result of validating a mutation without changing the authoritative store.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryMutationPreview<T> {
+    pub result: T,
+    pub image_size: MemoryImageSize,
+}
+
 impl MemoryStoreImage {
     pub const FORMAT_VERSION: u16 = 1;
 }
@@ -232,13 +288,23 @@ impl HotTier {
 /// A non-`Send`, non-`Sync` single-threaded native memory store.
 pub struct MemoryStore {
     config: MemoryStoreConfig,
+    capacity_limits: MemoryCapacityLimits,
     next_record_id: RecordId,
     records: BTreeMap<RecordId, MemoryRecord>,
+    record_bytes: HashMap<RecordId, usize>,
+    record_snapshot_bytes: HashMap<RecordId, usize>,
+    record_snapshot_bytes_total: usize,
     agent_records: HashMap<String, Vec<RecordId>>,
     embeddings: HashMap<RecordId, Vec<f32>>,
     agent_dimensions: HashMap<String, usize>,
+    agent_indexed_counts: HashMap<String, usize>,
     ann_indexes: HashMap<String, AnnIndex>,
     cache: HashMap<String, CacheEntry>,
+    cache_bytes: HashMap<String, usize>,
+    cache_snapshot_bytes: HashMap<String, usize>,
+    cache_snapshot_bytes_total: usize,
+    accounted_bytes: usize,
+    last_ann_update: Duration,
     hot_tier: Option<HotTier>,
     maintain_ann_indexes: bool,
     _single_threaded: PhantomData<Rc<()>>,
@@ -246,18 +312,36 @@ pub struct MemoryStore {
 
 impl MemoryStore {
     pub fn new(config: MemoryStoreConfig) -> Result<Self, MemoryError> {
+        Self::new_with_capacity_limits(config, MemoryCapacityLimits::default())
+    }
+
+    pub fn new_with_capacity_limits(
+        config: MemoryStoreConfig,
+        capacity_limits: MemoryCapacityLimits,
+    ) -> Result<Self, MemoryError> {
         validate_config(&config)?;
+        validate_capacity_limits(capacity_limits)?;
         let hot_tier = config.hot_tier.as_ref().map(HotTier::new);
 
         Ok(Self {
             config,
+            capacity_limits,
             next_record_id: 1,
             records: BTreeMap::new(),
+            record_bytes: HashMap::new(),
+            record_snapshot_bytes: HashMap::new(),
+            record_snapshot_bytes_total: 0,
             agent_records: HashMap::new(),
             embeddings: HashMap::new(),
             agent_dimensions: HashMap::new(),
+            agent_indexed_counts: HashMap::new(),
             ann_indexes: HashMap::new(),
             cache: HashMap::new(),
+            cache_bytes: HashMap::new(),
+            cache_snapshot_bytes: HashMap::new(),
+            cache_snapshot_bytes_total: 0,
+            accounted_bytes: 0,
+            last_ann_update: Duration::ZERO,
             hot_tier,
             maintain_ann_indexes: true,
             _single_threaded: PhantomData,
@@ -307,7 +391,16 @@ impl MemoryStore {
         image: MemoryStoreImage,
         now: OffsetDateTime,
     ) -> Result<Self, MemoryError> {
-        Self::from_image_with_ann_maintenance(config, image, now, true)
+        Self::from_image_with_capacity_limits(config, image, now, MemoryCapacityLimits::default())
+    }
+
+    pub fn from_image_with_capacity_limits(
+        config: MemoryStoreConfig,
+        image: MemoryStoreImage,
+        now: OffsetDateTime,
+        capacity_limits: MemoryCapacityLimits,
+    ) -> Result<Self, MemoryError> {
+        Self::from_image_with_ann_maintenance(config, image, now, true, capacity_limits)
     }
 
     /// Reconstructs and validates authoritative state without materializing
@@ -321,7 +414,258 @@ impl MemoryStore {
         image: MemoryStoreImage,
         now: OffsetDateTime,
     ) -> Result<Self, MemoryError> {
-        Self::from_image_with_ann_maintenance(config, image, now, false)
+        Self::from_image_with_ann_maintenance(
+            config,
+            image,
+            now,
+            false,
+            MemoryCapacityLimits::default(),
+        )
+    }
+
+    pub fn from_image_for_validation_with_capacity_limits(
+        config: MemoryStoreConfig,
+        image: MemoryStoreImage,
+        now: OffsetDateTime,
+        capacity_limits: MemoryCapacityLimits,
+    ) -> Result<Self, MemoryError> {
+        Self::from_image_with_ann_maintenance(config, image, now, false, capacity_limits)
+    }
+
+    /// Returns exact JSON entry-size totals without walking retained records.
+    /// For a snapshot at a time cut, first call `purge_expired_at(cut)` so
+    /// expired cache entries are omitted just as they are by `export_image_at`.
+    pub fn image_size(&self) -> MemoryImageSize {
+        MemoryImageSize {
+            next_record_id: self.next_record_id,
+            record_count: self.records.len(),
+            record_entry_bytes: self.record_snapshot_bytes_total,
+            cache_count: self.cache.len(),
+            cache_entry_bytes: self.cache_snapshot_bytes_total,
+        }
+    }
+
+    /// Validates a record append and predicts its result and snapshot size
+    /// without mutating this store. The successful WAL path uses the same
+    /// invariants before making the operation durable.
+    pub fn preview_record_at(
+        &self,
+        input: &RecordInput,
+        created_at: OffsetDateTime,
+    ) -> Result<MemoryMutationPreview<MemoryRecord>, MemoryError> {
+        validate_non_empty(&input.agent_id, "agent_id must be non-empty")?;
+        validate_non_empty(&input.content, "content must be non-empty")?;
+        let metadata = metadata_object(&input.metadata)?;
+        if self.next_record_id == RecordId::MAX {
+            return Err(MemoryError::RecordIdExhausted);
+        }
+        if let Some(vector) = &input.vector {
+            self.validate_vector_for_agent(&input.agent_id, vector)?;
+        }
+
+        let evict_id = self
+            .agent_records
+            .get(&input.agent_id)
+            .filter(|records| records.len() >= self.config.max_records)
+            .and_then(|records| records.first().copied());
+        let creates_agent = !self.agent_records.contains_key(&input.agent_id);
+        let charge = estimate_record_input_bytes(input, &metadata);
+        if creates_agent && self.agent_records.len() >= self.capacity_limits.max_agents {
+            return Err(MemoryError::CapacityExceeded {
+                resource: "agents per shard",
+                limit: self.capacity_limits.max_agents,
+            });
+        }
+        if self.records.len() >= self.capacity_limits.max_total_records && evict_id.is_none() {
+            return Err(MemoryError::CapacityExceeded {
+                resource: "records per shard",
+                limit: self.capacity_limits.max_total_records,
+            });
+        }
+        let evicted_charge = evict_id
+            .and_then(|id| self.record_bytes.get(&id).copied())
+            .unwrap_or(0);
+        if self
+            .accounted_bytes
+            .saturating_sub(evicted_charge)
+            .saturating_add(charge)
+            > self.capacity_limits.max_total_bytes
+        {
+            return Err(byte_capacity_exceeded(self.capacity_limits.max_total_bytes));
+        }
+
+        let record = MemoryRecord {
+            id: self.next_record_id,
+            agent_id: input.agent_id.clone(),
+            content: input.content.clone(),
+            metadata,
+            created_at,
+            vector_indexed: input.vector.is_some(),
+        };
+        let added_entry_bytes = stored_record_json_len(&record, input.vector.as_deref());
+        let removed_entry_bytes = evict_id
+            .and_then(|id| self.record_snapshot_bytes.get(&id).copied())
+            .unwrap_or(0);
+        let image_size = self.image_size_after(
+            self.next_record_id + 1,
+            1_isize - isize::from(evict_id.is_some()),
+            added_entry_bytes as isize - removed_entry_bytes as isize,
+            0,
+            0,
+        );
+        Ok(MemoryMutationPreview {
+            result: record,
+            image_size,
+        })
+    }
+
+    pub fn preview_record_delete(
+        &self,
+        agent_id: &str,
+        record_id: RecordId,
+    ) -> Result<MemoryMutationPreview<bool>, MemoryError> {
+        validate_non_empty(agent_id, "agent_id must be non-empty")?;
+        if record_id == 0 {
+            return Err(MemoryError::InvalidInput("record_id must be positive"));
+        }
+        let deleted = self
+            .records
+            .get(&record_id)
+            .is_some_and(|record| record.agent_id == agent_id);
+        let removed_entry_bytes = if deleted {
+            self.record_snapshot_bytes
+                .get(&record_id)
+                .copied()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        Ok(MemoryMutationPreview {
+            result: deleted,
+            image_size: self.image_size_after(
+                self.next_record_id,
+                -isize::from(deleted),
+                -(removed_entry_bytes as isize),
+                0,
+                0,
+            ),
+        })
+    }
+
+    /// Preview a cache write after the caller has purged expiry at `now`.
+    /// Persistence establishes that shared time cut before every preview.
+    pub fn preview_cache_put_at(
+        &self,
+        key: &ToolCallCacheKey,
+        result: &Value,
+        ttl: Duration,
+        now: OffsetDateTime,
+    ) -> Result<MemoryMutationPreview<CacheWrite>, MemoryError> {
+        let canonical_key = canonical_cache_key(key)?;
+        if !result.is_object() {
+            return Err(MemoryError::InvalidInput("result must be a JSON object"));
+        }
+        let expires_at = expiry_at(now, ttl)?;
+        let replaced = self.cache.contains_key(&canonical_key);
+        let eviction_key = if !replaced && self.cache.len() >= self.config.max_cache_entries {
+            self.cache
+                .iter()
+                .min_by(|(left_key, left), (right_key, right)| {
+                    left.expires_at
+                        .cmp(&right.expires_at)
+                        .then_with(|| left_key.cmp(right_key))
+                })
+                .map(|(key, _)| key.as_str())
+        } else {
+            None
+        };
+        let old_charge = self.cache_bytes.get(&canonical_key).copied().unwrap_or(0);
+        let evicted_charge = eviction_key
+            .and_then(|key| self.cache_bytes.get(key).copied())
+            .unwrap_or(0);
+        let charge = estimate_cache_bytes(&canonical_key, result);
+        if self
+            .accounted_bytes
+            .saturating_sub(old_charge)
+            .saturating_sub(evicted_charge)
+            .saturating_add(charge)
+            > self.capacity_limits.max_total_bytes
+        {
+            return Err(byte_capacity_exceeded(self.capacity_limits.max_total_bytes));
+        }
+
+        let added_entry_bytes = stored_cache_entry_json_len(&canonical_key, result, expires_at);
+        let old_entry_bytes = self
+            .cache_snapshot_bytes
+            .get(&canonical_key)
+            .copied()
+            .unwrap_or(0);
+        let evicted_entry_bytes = eviction_key
+            .and_then(|key| self.cache_snapshot_bytes.get(key).copied())
+            .unwrap_or(0);
+        let entries_removed = usize::from(eviction_key.is_some());
+        Ok(MemoryMutationPreview {
+            result: CacheWrite {
+                expires_at,
+                replaced,
+            },
+            image_size: self.image_size_after(
+                self.next_record_id,
+                0,
+                0,
+                1_isize - isize::from(replaced) - entries_removed as isize,
+                added_entry_bytes as isize
+                    - old_entry_bytes as isize
+                    - evicted_entry_bytes as isize,
+            ),
+        })
+    }
+
+    pub fn preview_cache_delete(
+        &self,
+        key: &ToolCallCacheKey,
+    ) -> Result<MemoryMutationPreview<bool>, MemoryError> {
+        let canonical_key = canonical_cache_key(key)?;
+        let removed = self.cache.contains_key(&canonical_key);
+        let entry_bytes = if removed {
+            self.cache_snapshot_bytes
+                .get(&canonical_key)
+                .copied()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        Ok(MemoryMutationPreview {
+            result: removed,
+            image_size: self.image_size_after(
+                self.next_record_id,
+                0,
+                0,
+                -isize::from(removed),
+                -(entry_bytes as isize),
+            ),
+        })
+    }
+
+    fn image_size_after(
+        &self,
+        next_record_id: RecordId,
+        record_count_delta: isize,
+        record_bytes_delta: isize,
+        cache_count_delta: isize,
+        cache_bytes_delta: isize,
+    ) -> MemoryImageSize {
+        MemoryImageSize {
+            next_record_id,
+            record_count: self.records.len().saturating_add_signed(record_count_delta),
+            record_entry_bytes: self
+                .record_snapshot_bytes_total
+                .saturating_add_signed(record_bytes_delta),
+            cache_count: self.cache.len().saturating_add_signed(cache_count_delta),
+            cache_entry_bytes: self
+                .cache_snapshot_bytes_total
+                .saturating_add_signed(cache_bytes_delta),
+        }
     }
 
     fn from_image_with_ann_maintenance(
@@ -329,8 +673,10 @@ impl MemoryStore {
         image: MemoryStoreImage,
         now: OffsetDateTime,
         maintain_ann_indexes: bool,
+        capacity_limits: MemoryCapacityLimits,
     ) -> Result<Self, MemoryError> {
         validate_config(&config)?;
+        validate_capacity_limits(capacity_limits)?;
         if image.format_version != MemoryStoreImage::FORMAT_VERSION {
             return Err(MemoryError::InvalidInput(
                 "unsupported memory image format version",
@@ -340,11 +686,12 @@ impl MemoryStore {
             return Err(MemoryError::InvalidInput("next_record_id must be positive"));
         }
 
-        let mut store = Self::new(config)?;
+        let mut store = Self::new_with_capacity_limits(config, capacity_limits)?;
         store.maintain_ann_indexes = maintain_ann_indexes;
         store.next_record_id = image.next_record_id;
         for stored in image.records {
             let record = stored.record;
+            let snapshot_entry_bytes = stored_record_json_len(&record, stored.vector.as_deref());
             validate_non_empty(&record.agent_id, "agent_id must be non-empty")?;
             validate_non_empty(&record.content, "content must be non-empty")?;
             if record.id == 0 || record.id >= store.next_record_id {
@@ -362,6 +709,20 @@ impl MemoryStore {
                     "snapshot contains duplicate record IDs",
                 ));
             }
+            if !store.agent_records.contains_key(&record.agent_id)
+                && store.agent_records.len() >= store.capacity_limits.max_agents
+            {
+                return Err(MemoryError::CapacityExceeded {
+                    resource: "agents per shard",
+                    limit: store.capacity_limits.max_agents,
+                });
+            }
+            if store.records.len() >= store.capacity_limits.max_total_records {
+                return Err(MemoryError::CapacityExceeded {
+                    resource: "records per shard",
+                    limit: store.capacity_limits.max_total_records,
+                });
+            }
             if store
                 .agent_records
                 .get(&record.agent_id)
@@ -375,6 +736,13 @@ impl MemoryStore {
             if let Some(vector) = &stored.vector {
                 store.validate_vector_for_agent(&record.agent_id, vector)?;
             }
+            let charge = estimate_record_bytes(&record, stored.vector.as_deref());
+            if store.accounted_bytes.saturating_add(charge) > store.capacity_limits.max_total_bytes
+            {
+                return Err(byte_capacity_exceeded(
+                    store.capacity_limits.max_total_bytes,
+                ));
+            }
 
             store
                 .agent_records
@@ -387,7 +755,19 @@ impl MemoryStore {
                     .entry(record.agent_id.clone())
                     .or_insert(vector.len());
                 store.embeddings.insert(record.id, vector);
+                *store
+                    .agent_indexed_counts
+                    .entry(record.agent_id.clone())
+                    .or_default() += 1;
             }
+            store.accounted_bytes += charge;
+            store.record_bytes.insert(record.id, charge);
+            store
+                .record_snapshot_bytes
+                .insert(record.id, snapshot_entry_bytes);
+            store.record_snapshot_bytes_total = store
+                .record_snapshot_bytes_total
+                .saturating_add(snapshot_entry_bytes);
             store.records.insert(record.id, record);
         }
         for record_ids in store.agent_records.values_mut() {
@@ -398,6 +778,8 @@ impl MemoryStore {
             if entry.expires_at <= now {
                 continue;
             }
+            let snapshot_entry_bytes =
+                stored_cache_entry_json_len(&entry.canonical_key, &entry.result, entry.expires_at);
             validate_stored_canonical_cache_key(&entry.canonical_key)?;
             if !entry.result.is_object() {
                 return Err(MemoryError::InvalidInput("result must be a JSON object"));
@@ -413,6 +795,23 @@ impl MemoryStore {
                     limit: store.config.max_cache_entries,
                 });
             }
+            let charge = estimate_cache_bytes(&entry.canonical_key, &entry.result);
+            if store.accounted_bytes.saturating_add(charge) > store.capacity_limits.max_total_bytes
+            {
+                return Err(byte_capacity_exceeded(
+                    store.capacity_limits.max_total_bytes,
+                ));
+            }
+            store.accounted_bytes += charge;
+            store
+                .cache_bytes
+                .insert(entry.canonical_key.clone(), charge);
+            store
+                .cache_snapshot_bytes
+                .insert(entry.canonical_key.clone(), snapshot_entry_bytes);
+            store.cache_snapshot_bytes_total = store
+                .cache_snapshot_bytes_total
+                .saturating_add(snapshot_entry_bytes);
             store.cache.insert(
                 entry.canonical_key,
                 CacheEntry {
@@ -439,38 +838,27 @@ impl MemoryStore {
         input: RecordInput,
         created_at: OffsetDateTime,
     ) -> Result<MemoryRecord, MemoryError> {
-        validate_non_empty(&input.agent_id, "agent_id must be non-empty")?;
-        validate_non_empty(&input.content, "content must be non-empty")?;
-        let metadata = metadata_object(&input.metadata)?;
-
-        if self.next_record_id == RecordId::MAX {
-            return Err(MemoryError::RecordIdExhausted);
-        }
-
-        if let Some(vector) = &input.vector {
-            self.validate_vector_for_agent(&input.agent_id, vector)?;
-        }
-
-        if self
+        let preview = self.preview_record_at(&input, created_at)?;
+        let id = preview.result.id;
+        let metadata = preview.result.metadata.clone();
+        let evict_for_agent_limit = self
             .agent_records
             .get(&input.agent_id)
-            .is_some_and(|records| records.len() >= self.config.max_records)
-        {
+            .is_some_and(|records| records.len() >= self.config.max_records);
+        if evict_for_agent_limit {
             self.evict_oldest_record(&input.agent_id);
         }
-
-        let id = self.next_record_id;
-        let vector_indexed = input.vector.is_some();
-        let record = MemoryRecord {
-            id,
-            agent_id: input.agent_id.clone(),
-            content: input.content,
-            metadata,
-            created_at,
-            vector_indexed,
-        };
+        let charge = estimate_record_input_bytes(&input, &metadata);
+        let record = preview.result;
+        let snapshot_entry_bytes = stored_record_json_len(&record, input.vector.as_deref());
 
         self.records.insert(id, record.clone());
+        self.accounted_bytes += charge;
+        self.record_bytes.insert(id, charge);
+        self.record_snapshot_bytes.insert(id, snapshot_entry_bytes);
+        self.record_snapshot_bytes_total = self
+            .record_snapshot_bytes_total
+            .saturating_add(snapshot_entry_bytes);
         self.cache_record_hot(record.clone());
         self.agent_records
             .entry(input.agent_id.clone())
@@ -481,6 +869,10 @@ impl MemoryStore {
                 .entry(input.agent_id)
                 .or_insert(vector.len());
             self.embeddings.insert(id, vector);
+            *self
+                .agent_indexed_counts
+                .entry(record.agent_id.clone())
+                .or_default() += 1;
         }
         self.next_record_id += 1;
         self.refresh_ann_after_insert(&record.agent_id, id);
@@ -581,6 +973,9 @@ impl MemoryStore {
         query_vector: &[f32],
         limit: usize,
     ) -> Result<Option<Vec<RetrievedRecord>>, MemoryError> {
+        if !self.ann_index_active(agent_id) {
+            return Ok(None);
+        }
         let Some(ann) = self.ann_indexes.get(agent_id) else {
             return Ok(None);
         };
@@ -639,9 +1034,8 @@ impl MemoryStore {
         self.purge_expired(now);
 
         let replaced = self.cache.contains_key(&key);
-        if !replaced && self.cache.len() >= self.config.max_cache_entries {
-            let eviction_key = self
-                .cache
+        let eviction_key = if !replaced && self.cache.len() >= self.config.max_cache_entries {
+            self.cache
                 .iter()
                 .min_by(|(left_key, left), (right_key, right)| {
                     left.expires_at
@@ -649,13 +1043,40 @@ impl MemoryStore {
                         .then_with(|| left_key.cmp(right_key))
                 })
                 .map(|(key, _)| key.clone())
-                .expect("a full cache has an entry");
+                .expect("a full cache has an entry")
+        } else {
+            String::new()
+        };
+        let old_charge = self.cache_bytes.get(&key).copied().unwrap_or(0);
+        let evicted_charge = self.cache_bytes.get(&eviction_key).copied().unwrap_or(0);
+        let charge = estimate_cache_bytes(&key, &result);
+        let bytes_after_write = self
+            .accounted_bytes
+            .saturating_sub(old_charge)
+            .saturating_sub(evicted_charge)
+            .saturating_add(charge);
+        if bytes_after_write > self.capacity_limits.max_total_bytes {
+            return Err(byte_capacity_exceeded(self.capacity_limits.max_total_bytes));
+        }
+        if !eviction_key.is_empty() {
             self.cache.remove(&eviction_key);
+            self.accounted_bytes = self.accounted_bytes.saturating_sub(evicted_charge);
+            self.cache_bytes.remove(&eviction_key);
+            self.remove_cache_snapshot_charge(&eviction_key);
             if let Some(hot_tier) = &mut self.hot_tier {
                 hot_tier.tool_results.invalidate(&eviction_key);
             }
         }
 
+        self.accounted_bytes = self.accounted_bytes.saturating_sub(old_charge) + charge;
+        self.cache_bytes.insert(key.clone(), charge);
+        self.remove_cache_snapshot_charge(&key);
+        let snapshot_entry_bytes = stored_cache_entry_json_len(&key, &result, expires_at);
+        self.cache_snapshot_bytes
+            .insert(key.clone(), snapshot_entry_bytes);
+        self.cache_snapshot_bytes_total = self
+            .cache_snapshot_bytes_total
+            .saturating_add(snapshot_entry_bytes);
         let entry = CacheEntry { result, expires_at };
         self.cache.insert(key.clone(), entry.clone());
         if let Some(hot_tier) = &mut self.hot_tier {
@@ -704,6 +1125,7 @@ impl MemoryStore {
             }
             Some(_) => {
                 self.cache.remove(&key);
+                self.remove_cache_charge(&key);
                 Ok(CacheLookup::Miss)
             }
             None => Ok(CacheLookup::Miss),
@@ -715,11 +1137,27 @@ impl MemoryStore {
         if let Some(hot_tier) = &mut self.hot_tier {
             hot_tier.tool_results.invalidate(&key);
         }
-        Ok(self.cache.remove(&key).is_some())
+        let removed = self.cache.remove(&key).is_some();
+        if removed {
+            self.remove_cache_charge(&key);
+        }
+        Ok(removed)
     }
 
     pub fn record_count(&self) -> usize {
         self.records.len()
+    }
+
+    /// Returns the deterministic logical-byte estimate charged against the
+    /// store's byte budget. This is not allocator RSS.
+    pub fn accounted_memory_bytes(&self) -> usize {
+        self.accounted_bytes
+    }
+
+    /// Time spent maintaining the derived ANN index during the most recent
+    /// record insertion; zero when that insertion did not carry a vector.
+    pub fn last_ann_update_duration(&self) -> Duration {
+        self.last_ann_update
     }
 
     pub fn indexed_record_count(&self) -> usize {
@@ -729,7 +1167,10 @@ impl MemoryStore {
     /// Reports whether an agent has crossed Goal 10's measured exact-search
     /// fallback threshold and has a live derived ANN accelerator.
     pub fn ann_index_active(&self, agent_id: &str) -> bool {
-        self.ann_indexes.contains_key(agent_id)
+        self.ann_indexes.get(agent_id).is_some_and(|ann| {
+            ann.index.size() >= ANN_MIN_INDEXED_RECORDS
+                && ann.index.size() == self.agent_indexed_record_count(agent_id)
+        })
     }
 
     /// Approximate bytes owned by the derived ANN graph/vector allocations.
@@ -761,6 +1202,7 @@ impl MemoryStore {
             .collect::<Vec<_>>();
         for key in expired {
             self.cache.remove(&key);
+            self.remove_cache_charge(&key);
             if let Some(hot_tier) = &mut self.hot_tier {
                 hot_tier.tool_results.invalidate(&key);
             }
@@ -796,6 +1238,14 @@ impl MemoryStore {
 
     fn remove_record(&mut self, record_id: RecordId) -> Option<MemoryRecord> {
         let record = self.records.remove(&record_id)?;
+        if let Some(charge) = self.record_bytes.remove(&record_id) {
+            self.accounted_bytes = self.accounted_bytes.saturating_sub(charge);
+        }
+        if let Some(snapshot_bytes) = self.record_snapshot_bytes.remove(&record_id) {
+            self.record_snapshot_bytes_total = self
+                .record_snapshot_bytes_total
+                .saturating_sub(snapshot_bytes);
+        }
         let agent_id = record.agent_id.clone();
         let remove_agent_entry = if let Some(record_ids) = self.agent_records.get_mut(&agent_id) {
             // Eviction and explicit deletion share this path. Retain only live
@@ -808,13 +1258,19 @@ impl MemoryStore {
         if remove_agent_entry {
             self.agent_records.remove(&agent_id);
         }
-        self.embeddings.remove(&record_id);
+        if self.embeddings.remove(&record_id).is_some() {
+            if let Some(count) = self.agent_indexed_counts.get_mut(&agent_id) {
+                *count -= 1;
+                if *count == 0 {
+                    self.agent_indexed_counts.remove(&agent_id);
+                }
+            }
+        }
         let ann_remove_failed = self
             .ann_indexes
             .get(&agent_id)
             .is_some_and(|ann| ann.index.remove(record_id).is_err());
-        if ann_remove_failed || self.agent_indexed_record_count(&agent_id) < ANN_MIN_INDEXED_RECORDS
-        {
+        if ann_remove_failed || self.agent_indexed_record_count(&agent_id) == 0 {
             self.ann_indexes.remove(&agent_id);
         }
         if let Some(hot_tier) = &mut self.hot_tier {
@@ -824,7 +1280,28 @@ impl MemoryStore {
         Some(record)
     }
 
+    fn remove_cache_charge(&mut self, key: &str) {
+        if let Some(charge) = self.cache_bytes.remove(key) {
+            self.accounted_bytes = self.accounted_bytes.saturating_sub(charge);
+        }
+        self.remove_cache_snapshot_charge(key);
+    }
+
+    fn remove_cache_snapshot_charge(&mut self, key: &str) {
+        if let Some(snapshot_bytes) = self.cache_snapshot_bytes.remove(key) {
+            self.cache_snapshot_bytes_total = self
+                .cache_snapshot_bytes_total
+                .saturating_sub(snapshot_bytes);
+        }
+    }
+
     fn refresh_ann_after_insert(&mut self, agent_id: &str, record_id: RecordId) {
+        let started = StdInstant::now();
+        self.refresh_ann_after_insert_inner(agent_id, record_id);
+        self.last_ann_update = started.elapsed();
+    }
+
+    fn refresh_ann_after_insert_inner(&mut self, agent_id: &str, record_id: RecordId) {
         if !self.maintain_ann_indexes {
             return;
         }
@@ -848,24 +1325,39 @@ impl MemoryStore {
             }
             return;
         }
-        if self.agent_indexed_record_count(agent_id) >= ANN_MIN_INDEXED_RECORDS {
-            self.rebuild_ann_index(agent_id);
+        let options = IndexOptions {
+            dimensions: vector.len(),
+            metric: MetricKind::Cos,
+            quantization: ScalarKind::F32,
+            connectivity: ANN_CONNECTIVITY,
+            expansion_add: ANN_EXPANSION_ADD,
+            expansion_search: ANN_EXPANSION_SEARCH,
+            multi: false,
+        };
+        // A fresh shadow index starts with this vector only. It is hidden from
+        // retrieval unless complete. Failures never trigger a synchronous full
+        // historical rebuild in a request.
+        if let Ok(index) = Index::new(&options) {
+            if index.reserve(16.min(self.config.max_records)).is_ok()
+                && index.add(record_id, vector).is_ok()
+            {
+                self.ann_indexes
+                    .insert(agent_id.to_owned(), AnnIndex { index });
+            }
         }
     }
 
     fn agent_indexed_record_count(&self, agent_id: &str) -> usize {
-        self.agent_records.get(agent_id).map_or(0, |record_ids| {
-            record_ids
-                .iter()
-                .filter(|record_id| self.embeddings.contains_key(record_id))
-                .count()
-        })
+        self.agent_indexed_counts
+            .get(agent_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     fn rebuild_all_ann_indexes(&mut self) {
         let agents = self.agent_records.keys().cloned().collect::<Vec<_>>();
         for agent_id in agents {
-            if self.agent_indexed_record_count(&agent_id) >= ANN_MIN_INDEXED_RECORDS {
+            if self.agent_indexed_record_count(&agent_id) > 0 {
                 self.rebuild_ann_index(&agent_id);
             }
         }
@@ -995,6 +1487,106 @@ fn validate_config(config: &MemoryStoreConfig) -> Result<(), MemoryError> {
         }
     }
     Ok(())
+}
+
+fn validate_capacity_limits(limits: MemoryCapacityLimits) -> Result<(), MemoryError> {
+    if limits.max_agents == 0 {
+        return Err(MemoryError::InvalidInput("max_agents must be positive"));
+    }
+    if limits.max_total_records == 0 {
+        return Err(MemoryError::InvalidInput(
+            "max_total_records must be positive",
+        ));
+    }
+    if limits.max_total_bytes == 0 {
+        return Err(MemoryError::InvalidInput(
+            "max_total_bytes must be positive",
+        ));
+    }
+    Ok(())
+}
+
+fn byte_capacity_exceeded(limit: usize) -> MemoryError {
+    BYTE_CAPACITY_REJECTIONS.fetch_add(1, Ordering::Relaxed);
+    MemoryError::CapacityExceeded {
+        resource: "accounted bytes per shard",
+        limit,
+    }
+}
+
+fn stored_record_json_len(record: &MemoryRecord, vector: Option<&[f32]>) -> usize {
+    #[derive(Serialize)]
+    struct Ref<'a> {
+        record: &'a MemoryRecord,
+        vector: Option<&'a [f32]>,
+    }
+    serde_json::to_vec(&Ref { record, vector })
+        .expect("validated record serializes")
+        .len()
+}
+
+fn stored_cache_entry_json_len(key: &str, result: &Value, expires_at: OffsetDateTime) -> usize {
+    #[derive(Serialize)]
+    struct Ref<'a> {
+        canonical_key: &'a str,
+        result: &'a Value,
+        expires_at: OffsetDateTime,
+    }
+    serde_json::to_vec(&Ref {
+        canonical_key: key,
+        result,
+        expires_at,
+    })
+    .expect("validated cache entry serializes")
+    .len()
+}
+
+fn estimate_record_input_bytes(input: &RecordInput, metadata: &Map<String, Value>) -> usize {
+    let metadata_bytes = serde_json::to_vec(metadata)
+        .expect("JSON metadata always serializes")
+        .len();
+    let vector_bytes = input.vector.as_ref().map_or(0, |vector| {
+        vector
+            .len()
+            .saturating_mul(size_of::<f32>())
+            .saturating_mul(2)
+            .saturating_add(ANN_ESTIMATED_NODE_OVERHEAD_BYTES)
+    });
+    size_of::<MemoryRecord>()
+        .saturating_add(input.agent_id.len())
+        .saturating_add(input.content.len())
+        .saturating_add(metadata_bytes)
+        .saturating_add(vector_bytes)
+        .saturating_mul(RECORD_MEMORY_SAFETY_FACTOR)
+}
+
+fn estimate_record_bytes(record: &MemoryRecord, vector: Option<&[f32]>) -> usize {
+    let metadata_bytes = serde_json::to_vec(&record.metadata)
+        .expect("JSON metadata always serializes")
+        .len();
+    let vector_bytes = vector.map_or(0, |vector| {
+        vector
+            .len()
+            .saturating_mul(size_of::<f32>())
+            .saturating_mul(2)
+            .saturating_add(ANN_ESTIMATED_NODE_OVERHEAD_BYTES)
+    });
+    size_of::<MemoryRecord>()
+        .saturating_add(record.agent_id.len())
+        .saturating_add(record.content.len())
+        .saturating_add(metadata_bytes)
+        .saturating_add(vector_bytes)
+        .saturating_mul(RECORD_MEMORY_SAFETY_FACTOR)
+}
+
+fn estimate_cache_bytes(key: &str, result: &Value) -> usize {
+    size_of::<CacheEntry>()
+        .saturating_add(key.len())
+        .saturating_add(
+            serde_json::to_vec(result)
+                .expect("JSON value always serializes")
+                .len(),
+        )
 }
 
 fn validate_non_empty(value: &str, message: &'static str) -> Result<(), MemoryError> {
@@ -1199,6 +1791,212 @@ mod tests {
     }
 
     #[test]
+    fn mutation_previews_are_read_only_and_snapshot_counters_track_cache_lifecycle() {
+        let mut store = MemoryStore::new(MemoryStoreConfig {
+            max_cache_entries: 2,
+            ..config()
+        })
+        .unwrap();
+        for (k, value, ttl) in [("a", 1, 5), ("b", 2, 10), ("a", 3, 4), ("c", 4, 20)] {
+            let key = ToolCallCacheKey::new("agent", k, json!({"x":"escaped\\\"λ"}));
+            let result = json!({"value":value});
+            let before = store.export_image_at(instant(1));
+            let preview = store
+                .preview_cache_put_at(&key, &result, Duration::from_secs(ttl), instant(1))
+                .unwrap();
+            assert_eq!(store.export_image_at(instant(1)), before);
+            assert_eq!(
+                store
+                    .cache_put_at(key, result, Duration::from_secs(ttl), instant(1))
+                    .unwrap(),
+                preview.result
+            );
+            assert_eq!(store.image_size(), preview.image_size);
+        }
+        for tool in ["missing", "c"] {
+            let key = ToolCallCacheKey::new("agent", tool, json!({"x":"escaped\\\"λ"}));
+            let preview = store.preview_cache_delete(&key).unwrap();
+            assert_eq!(store.cache_delete(&key).unwrap(), preview.result);
+            assert_eq!(store.image_size(), preview.image_size);
+        }
+        store.purge_expired_at(instant(30));
+        assert_eq!(store.image_size().cache_count, 0);
+        assert_eq!(store.image_size().cache_entry_bytes, 0);
+        let invalid = ToolCallCacheKey::new("", "tool", json!({}));
+        assert!(store.preview_cache_delete(&invalid).is_err());
+        assert!(store
+            .preview_cache_put_at(&invalid, &json!({}), Duration::from_secs(1), instant(1))
+            .is_err());
+        let valid = ToolCallCacheKey::new("agent", "tool", json!({}));
+        assert!(store
+            .preview_cache_put_at(&valid, &json!([]), Duration::from_secs(1), instant(1))
+            .is_err());
+        assert!(store
+            .preview_cache_put_at(&valid, &json!({}), Duration::ZERO, instant(1))
+            .is_err());
+        assert!(store.preview_record_delete("", 1).is_err());
+        assert!(store.preview_record_delete("agent", 0).is_err());
+        let added = store
+            .record(input("agent", "record", Some(vec![1.0, 0.0])))
+            .unwrap();
+        for agent in ["other", "agent"] {
+            let preview = store.preview_record_delete(agent, added.id).unwrap();
+            assert_eq!(
+                store.record_delete(agent, added.id).unwrap(),
+                preview.result
+            );
+            assert_eq!(store.image_size(), preview.image_size);
+        }
+        let capped = MemoryStore::new_with_capacity_limits(
+            config(),
+            MemoryCapacityLimits {
+                max_total_bytes: 1,
+                ..MemoryCapacityLimits::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            capped.preview_cache_put_at(
+                &valid,
+                &json!({"large":"payload"}),
+                Duration::from_secs(1),
+                instant(1)
+            ),
+            Err(MemoryError::CapacityExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn shadow_ann_serves_exact_until_complete_and_activation_is_one_insert() {
+        let mut store = MemoryStore::new(MemoryStoreConfig {
+            max_records: 1_100,
+            max_vector_dimensions: 4,
+            max_retrieve_limit: 10,
+            ..config()
+        })
+        .unwrap();
+        let mut timings = Vec::new();
+        for n in 0..ANN_MIN_INDEXED_RECORDS {
+            let vector = ann_test_vector(n as u64);
+            let began = StdInstant::now();
+            let record = store
+                .record(input("agent", "shadow", Some(vector.clone())))
+                .unwrap();
+            timings.push(began.elapsed());
+            assert_eq!(store.ann_indexes["agent"].index.size(), n + 1);
+            if n + 1 < ANN_MIN_INDEXED_RECORDS {
+                assert!(!store.ann_index_active("agent"));
+                // Independent exact ranking over authoritative embeddings.
+                if n % 100 == 0 || n == 999 {
+                    let mut expected = store
+                        .embeddings
+                        .iter()
+                        .map(|(id, value)| (*id, cosine_similarity(&vector, value).unwrap()))
+                        .collect::<Vec<_>>();
+                    expected.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    expected.truncate(10);
+                    let actual = store.retrieve("agent", Some(&vector), 10).unwrap();
+                    assert_eq!(
+                        actual.iter().map(|v| v.record.id).collect::<Vec<_>>(),
+                        expected.iter().map(|v| v.0).collect::<Vec<_>>()
+                    );
+                }
+            } else {
+                assert!(store.ann_index_active("agent"));
+                assert_eq!(
+                    store.retrieve("agent", Some(&vector), 1).unwrap()[0]
+                        .record
+                        .id,
+                    record.id
+                );
+            }
+        }
+        let activation = timings[1_000];
+        let mut nearby = timings[900..1_000].to_vec();
+        nearby.sort();
+        let median = nearby[nearby.len() / 2];
+        println!(
+            "ann_activation_us={} nearby_median_us={} ratio={:.3}",
+            activation.as_micros(),
+            median.as_micros(),
+            activation.as_secs_f64() / median.as_secs_f64()
+        );
+        // A generous host-scheduling tolerance complements the structural proof
+        // that the graph already contains 1,000 records before activation.
+        assert!(activation <= median * 20 + Duration::from_millis(10));
+        store.record_delete("agent", 1_000).unwrap();
+        assert!(!store.ann_index_active("agent"));
+        assert_eq!(store.ann_indexes["agent"].index.size(), 1_000);
+    }
+
+    #[test]
+    #[ignore = "RSS diagnostic in fresh subprocesses; run explicitly in release mode"]
+    fn rss_vs_accounted_bytes_1536_dimensions() {
+        use std::process::Command;
+        fn rss_bytes() -> usize {
+            let output = Command::new("ps")
+                .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                .output()
+                .expect("ps RSS measurement");
+            assert!(output.status.success());
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .trim()
+                .parse::<usize>()
+                .unwrap()
+                * 1024
+        }
+        if let Ok(size) = std::env::var("SQRING_RSS_DIAGNOSTIC_RECORDS") {
+            let size: usize = size.parse().unwrap();
+            let mut store = MemoryStore::new_with_capacity_limits(
+                MemoryStoreConfig {
+                    max_records: size + 1,
+                    max_vector_dimensions: 1_536,
+                    hot_tier: None,
+                    ..config()
+                },
+                MemoryCapacityLimits {
+                    max_total_bytes: 4 * 1024 * 1024 * 1024,
+                    ..MemoryCapacityLimits::default()
+                },
+            )
+            .unwrap();
+            let before = rss_bytes();
+            for n in 0..size {
+                let mut record = RecordInput::new("rss-agent", "RSS diagnostic payload");
+                record.vector = Some((0..1_536).map(|d| ((n + d) % 97) as f32 / 97.0).collect());
+                store.record(record).unwrap();
+            }
+            let after = rss_bytes();
+            let growth = after.saturating_sub(before);
+            let accounted = store.accounted_memory_bytes();
+            assert!(accounted > 0 && growth > 0);
+            println!("rss_accounting records={size} dimensions=1536 rss_before_bytes={before} rss_after_bytes={after} rss_growth_bytes={growth} accounted_bytes={accounted} actual_over_accounted={:.4} accounted_per_record={:.1} rss_per_record={:.1} ann_memory_bytes={:?}",
+                growth as f64/accounted as f64, accounted as f64/size as f64,
+                growth as f64/size as f64, store.ann_index_memory_usage("rss-agent"));
+            return;
+        }
+        for size in [100, 1_000, 5_000] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "tests::rss_vs_accounted_bytes_1536_dimensions",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("SQRING_RSS_DIAGNOSTIC_RECORDS", size.to_string())
+                .output()
+                .unwrap();
+            print!("{}", String::from_utf8_lossy(&output.stdout));
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
     fn record_and_recent_retrieval_are_agent_scoped_and_chronological() {
         let mut store = MemoryStore::new(config()).unwrap();
         let first = store
@@ -1242,6 +2040,137 @@ mod tests {
             .record_at(input("agent-b", "other", Some(vec![1.0])), instant(3))
             .unwrap();
         assert_eq!(store.indexed_record_count(), 2);
+    }
+
+    #[test]
+    fn shard_agent_and_record_caps_reject_growth_and_delete_releases_capacity() {
+        let limits = MemoryCapacityLimits {
+            max_agents: 2,
+            max_total_records: 3,
+            max_total_bytes: 1_000_000,
+        };
+        let mut store = MemoryStore::new_with_capacity_limits(config(), limits).unwrap();
+        let first = store.record(RecordInput::new("a", "first")).unwrap();
+        store.record(RecordInput::new("b", "second")).unwrap();
+
+        assert_eq!(
+            store.record(RecordInput::new("c", "third")),
+            Err(MemoryError::CapacityExceeded {
+                resource: "agents per shard",
+                limit: 2,
+            })
+        );
+        let remaining_a = store.record(RecordInput::new("a", "third")).unwrap();
+        assert_eq!(
+            store.record(RecordInput::new("b", "fourth")),
+            Err(MemoryError::CapacityExceeded {
+                resource: "records per shard",
+                limit: 3,
+            })
+        );
+        assert!(store.record_delete("b", 2).unwrap());
+        store.record(RecordInput::new("b", "replacement")).unwrap();
+        assert_eq!(
+            store.record(RecordInput::new("c", "fifth")),
+            Err(MemoryError::CapacityExceeded {
+                resource: "agents per shard",
+                limit: 2,
+            })
+        );
+        assert!(store.record_delete("a", first.id).unwrap());
+        assert_eq!(
+            store.record(RecordInput::new("c", "fifth")),
+            Err(MemoryError::CapacityExceeded {
+                resource: "agents per shard",
+                limit: 2,
+            })
+        );
+        assert!(store.record_delete("a", remaining_a.id).unwrap());
+        let new_agent = store.record(RecordInput::new("c", "fifth")).unwrap();
+        assert_eq!(new_agent.agent_id, "c");
+    }
+
+    #[test]
+    fn byte_budget_charges_vector_and_ann_estimate_and_delete_releases_budget() {
+        let vector_input = input("agent", "1536-dimensional payload", Some(vec![0.25; 1536]));
+        let metadata = metadata_object(&vector_input.metadata).unwrap();
+        let expected_charge = estimate_record_input_bytes(&vector_input, &metadata);
+        assert!(expected_charge >= 1536 * size_of::<f32>() * 2 + ANN_ESTIMATED_NODE_OVERHEAD_BYTES);
+        let mut store = MemoryStore::new_with_capacity_limits(
+            MemoryStoreConfig {
+                max_records: 4,
+                max_cache_entries: 4,
+                max_vector_dimensions: 1536,
+                max_retrieve_limit: 4,
+                hot_tier: None,
+            },
+            MemoryCapacityLimits {
+                max_agents: 2,
+                max_total_records: 4,
+                max_total_bytes: expected_charge,
+            },
+        )
+        .unwrap();
+        let record = store.record(vector_input).unwrap();
+        assert_eq!(store.accounted_memory_bytes(), expected_charge);
+        assert!(matches!(
+            store.record(input("agent", "over budget", None)),
+            Err(MemoryError::CapacityExceeded {
+                resource: "accounted bytes per shard",
+                limit,
+            }) if limit == expected_charge
+        ));
+        assert!(store.record_delete("agent", record.id).unwrap());
+        assert_eq!(store.accounted_memory_bytes(), 0);
+        store.record(input("agent", "small record", None)).unwrap();
+        assert!(store.accounted_memory_bytes() > 0);
+    }
+
+    #[test]
+    fn per_agent_retention_rollover_keeps_writing_at_shard_record_cap() {
+        let mut config = config();
+        config.max_records = 2;
+        let mut store = MemoryStore::new_with_capacity_limits(
+            config,
+            MemoryCapacityLimits {
+                max_agents: 1,
+                max_total_records: 2,
+                max_total_bytes: 1_000_000,
+            },
+        )
+        .unwrap();
+        let first = store.record(RecordInput::new("agent", "oldest")).unwrap();
+        store.record(RecordInput::new("agent", "middle")).unwrap();
+        let newest = store.record(RecordInput::new("agent", "newest")).unwrap();
+
+        let records = store.retrieve("agent", None, 2).unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(!records.iter().any(|record| record.record.id == first.id));
+        assert!(records.iter().any(|record| record.record.id == newest.id));
+    }
+
+    #[test]
+    fn image_restore_fails_closed_when_shard_budget_is_exceeded() {
+        let mut source = MemoryStore::new(config()).unwrap();
+        source.record(RecordInput::new("a", "one")).unwrap();
+        source.record(RecordInput::new("b", "two")).unwrap();
+        let image = source.export_image_at(OffsetDateTime::UNIX_EPOCH);
+        assert!(matches!(
+            MemoryStore::from_image_with_capacity_limits(
+                config(),
+                image,
+                OffsetDateTime::UNIX_EPOCH,
+                MemoryCapacityLimits {
+                    max_agents: 1,
+                    max_total_records: 2,
+                    max_total_bytes: 1_000_000,
+                },
+            ),
+            Err(MemoryError::CapacityExceeded {
+                resource: "agents per shard",
+                limit: 1,
+            })
+        ));
     }
 
     #[test]

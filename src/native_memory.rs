@@ -162,6 +162,7 @@ mod tests {
         ShardedMemory::new(ShardConfig {
             shard_count: NonZeroUsize::new(1).unwrap(),
             queue_capacity: NonZeroUsize::new(8).unwrap(),
+            capacity_limits: Default::default(),
             memory: MemoryStoreConfig {
                 max_records: 8,
                 max_cache_entries: 8,

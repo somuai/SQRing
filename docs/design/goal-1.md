@@ -154,17 +154,19 @@ The crate returns typed errors, never silently substitutes values:
 | Error | Condition |
 | --- | --- |
 | `InvalidInput` | empty identifiers/content, non-object metadata or arguments, zero TTL/limit, or non-object result |
-| `CapacityExceeded` | vector-dimension or retrieval-limit bound would be exceeded; record retention rolls over instead |
+| `CapacityExceeded` | vector-dimension/retrieval bound or shard-wide agent/record budget is exceeded; per-agent retention rolls over |
 | `RecordIdExhausted` | no further monotonic record ID can be allocated; retention cannot resolve ID-space exhaustion |
 | `NonFiniteVector` | a vector contains `NaN` or infinity |
 | `EmbeddingDimensionMismatch` | a vector or query differs from the agent's established dimension, or an internal cosine comparison receives unequal lengths |
 
-`CapacityExceeded { resource: "records", .. }` is no longer reachable and has
-been removed: a record-capacity condition always rolls over that same agent's
-oldest record. The generic `CapacityExceeded` error remains reachable for the
-vector-dimension and retrieval bounds. `RecordIdExhausted` remains distinct
-because no retention policy can create a new monotonic ID after that space is
-exhausted.
+Per-agent retention remains eviction-on-write: when that agent reaches
+`max_records`, its own oldest record (and embedding) is removed before insert.
+The process budget is a distinct hard ceiling: when the owning shard's
+`max_agents` or `max_total_records` quota is exhausted, a write returns
+`CapacityExceeded` with resource `agents per shard` or `records per shard`.
+Those limits are not silently converted into cross-agent eviction.
+`RecordIdExhausted` remains distinct because no retention policy can create a
+new monotonic ID after that space is exhausted.
 
 ## Alternatives rejected
 

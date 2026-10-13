@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "date": "2026-10-13",
+  "host": {
+    "os": "macOS 27.0",
+    "kernel": "Darwin 27.0.0; xnu-13432.1.9~3/RELEASE_ARM64_T6041",
+    "architecture": "aarch64",
+    "cpu": "Apple M4 Pro",
+    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "cargo": "cargo 1.99.0 (5f94df478 2026-08-27)",
+    "runtime_driver": "monoio legacy; io_uring is unavailable on this host"
+  },
+  "local_quality_gates": {
+    "fmt": {"command":"cargo fmt --all -- --check","result":"pass"},
+    "build": {"command":"cargo build --locked --offline --workspace --all-targets","result":"pass"},
+    "tests": {"command":"cargo test --locked --offline --workspace --all-targets","result":"pass","coverage_package_tests":33},
+    "clippy": {"command":"cargo clippy --locked --offline --workspace --all-targets -- -D warnings","result":"pass"},
+    "coverage": {"clean_command":"cargo llvm-cov clean --workspace","command":"cargo llvm-cov --locked --offline --package sqring-memory --lib --summary-only --fail-under-lines 90","result":"pass","lines_percent":97.46,"functions_percent":96.58,"regions_percent":97.32},
+    "limitations": "These are local macOS legacy-runtime results. Linux forced io_uring tests have not run."
+  },
+  "rate_limit_stress": {
+    "test": "metrics_health_rate_limits_connection_backpressure_and_sigterm",
+    "command": "bash scripts/phase-a-rate-limit-stress.sh 200",
+    "after_test_sync_change": {
+      "passes": 200,
+      "failures": 0,
+      "total": 200
+    },
+    "additional_direct_repetitions_after_sync_change": {
+      "passes": 30,
+      "failures": 0,
+      "total": 30,
+      "command": "cargo test --locked --offline --test goal8_production metrics_health_rate_limits_connection_backpressure_and_sigterm -- --exact --nocapture"
+    },
+    "earlier_user_reported_failure": "One earlier run returned 429 where the test expected 503; it was not reproduced in the local 30-run pre-change check or the 230 repetitions after the test now waits for the exported in-flight gauge. The exact original failing transcript was not captured in this artifact.",
+    "change": "Replace fixed 50 ms sleeps before and after the incomplete-body overload assertion with waits until sqring_in_flight_requests is exactly 1 and then 0. Expected HTTP status codes are unchanged.",
+    "scope": "Single local macOS process; not Linux io_uring evidence."
+  },
+  "persistent_ann_scaling": {
+    "command": "cargo test --locked --offline --release -p sqring-persist --lib persistent_ann_writes_scale_at_100_1000_and_5000_records -- --ignored --nocapture",
+    "test": "tests::legacy_persistent_ann_writes_scale_at_100_1000_and_5000_records",
+    "samples_per_baseline": 5,
+    "baseline_record_counts": [100, 1000, 5000],
+    "vector_dimensions": 1536,
+    "fixture": "A MemoryStoreImage is encoded with the production snapshot format and recovered through PersistentMemory. Snapshot creation and recovery are outside the per-write timer.",
+    "timings_units": "microseconds",
+    "fields": [
+      "baseline_records",
+      "actual_records_after_write",
+      "record_id",
+      "total_us",
+      "preflight_us",
+      "wal_write_sync_us",
+      "authoritative_apply_us",
+      "ann_update_us",
+      "ann_active"
+    ],
+    "rows": [
+      {"baseline_records":100,"actual_records_after_write":101,"record_id":101,"total_us":3531.250,"preflight_us":3236.875,"wal_write_sync_us":168.000,"authoritative_apply_us":4.083,"ann_update_us":1.542,"ann_active":false},
+      {"baseline_records":100,"actual_records_after_write":102,"record_id":102,"total_us":3230.083,"preflight_us":3024.416,"wal_write_sync_us":160.541,"authoritative_apply_us":3.875,"ann_update_us":1.583,"ann_active":false},
+      {"baseline_records":100,"actual_records_after_write":103,"record_id":103,"total_us":3154.375,"preflight_us":2953.542,"wal_write_sync_us":157.292,"authoritative_apply_us":3.583,"ann_update_us":1.541,"ann_active":false},
+      {"baseline_records":100,"actual_records_after_write":104,"record_id":104,"total_us":3266.750,"preflight_us":3050.750,"wal_write_sync_us":172.083,"authoritative_apply_us":4.042,"ann_update_us":1.625,"ann_active":false},
+      {"baseline_records":100,"actual_records_after_write":105,"record_id":105,"total_us":3269.417,"preflight_us":3067.250,"wal_write_sync_us":160.000,"authoritative_apply_us":3.417,"ann_update_us":1.666,"ann_active":false},
+      {"baseline_records":1000,"actual_records_after_write":1001,"record_id":1001,"total_us":740743.208,"preflight_us":28416.209,"wal_write_sync_us":215.958,"authoritative_apply_us":711273.000,"ann_update_us":711269.875,"ann_active":true},
+      {"baseline_records":1000,"actual_records_after_write":1002,"record_id":1002,"total_us":30501.084,"preflight_us":28781.916,"wal_write_sync_us":210.542,"authoritative_apply_us":1053.292,"ann_update_us":1047.958,"ann_active":true},
+      {"baseline_records":1000,"actual_records_after_write":1003,"record_id":1003,"total_us":30303.167,"preflight_us":28623.583,"wal_write_sync_us":220.459,"authoritative_apply_us":1017.791,"ann_update_us":1011.208,"ann_active":true},
+      {"baseline_records":1000,"actual_records_after_write":1004,"record_id":1004,"total_us":30190.958,"preflight_us":28321.541,"wal_write_sync_us":222.000,"authoritative_apply_us":1158.000,"ann_update_us":1152.583,"ann_active":true},
+      {"baseline_records":1000,"actual_records_after_write":1005,"record_id":1005,"total_us":30216.750,"preflight_us":28405.500,"wal_write_sync_us":264.833,"authoritative_apply_us":1061.334,"ann_update_us":1055.625,"ann_active":true},
+      {"baseline_records":5000,"actual_records_after_write":5001,"record_id":5001,"total_us":159210.792,"preflight_us":152174.083,"wal_write_sync_us":507.000,"authoritative_apply_us":837.000,"ann_update_us":829.417,"ann_active":true},
+      {"baseline_records":5000,"actual_records_after_write":5002,"record_id":5002,"total_us":145773.750,"preflight_us":141879.250,"wal_write_sync_us":487.583,"authoritative_apply_us":1105.500,"ann_update_us":1098.292,"ann_active":true},
+      {"baseline_records":5000,"actual_records_after_write":5003,"record_id":5003,"total_us":148081.125,"preflight_us":144459.459,"wal_write_sync_us":278.542,"authoritative_apply_us":1124.250,"ann_update_us":1117.000,"ann_active":true},
+      {"baseline_records":5000,"actual_records_after_write":5004,"record_id":5004,"total_us":148132.292,"preflight_us":144666.208,"wal_write_sync_us":243.667,"authoritative_apply_us":1033.584,"ann_update_us":1025.959,"ann_active":true},
+      {"baseline_records":5000,"actual_records_after_write":5005,"record_id":5005,"total_us":147367.708,"preflight_us":143818.584,"wal_write_sync_us":287.667,"authoritative_apply_us":1035.250,"ann_update_us":1029.334,"ann_active":true}
+    ],
+    "means_us": {
+      "baseline_100": {"total":3290.375,"preflight":3066.567,"wal_write_sync":163.583,"authoritative_apply":3.800,"ann_update":1.591},
+      "baseline_1000_all_five_including_activation": {"total":172391.033,"preflight":28509.750,"wal_write_sync":226.758,"authoritative_apply":143112.683,"ann_update":143107.450},
+      "baseline_1000_steady_calls_2_to_5": {"total":30302.990,"preflight":28533.135,"wal_write_sync":229.459,"authoritative_apply":1072.604,"ann_update":1066.843},
+      "baseline_5000": {"total":149713.133,"preflight":145399.517,"wal_write_sync":360.892,"authoritative_apply":1027.117,"ann_update":1020.000}
+    },
+    "interpretation": "Steady 1,000-record persistent writes are about 30.3 ms, of which about 28.5 ms is preflight, 0.229 ms WAL write/sync, and 1.067 ms ANN update. First activation at record 1,001 is a one-time about 711 ms rebuild. At 5,000 records, about 145.4 ms of the 149.7 ms mean is preflight. This identifies whole-image preflight reconstruction as the source of the scale-dependent cost; it is not repeated ANN rebuild or fsync. The O(N) persistent preflight cost remains unresolved.",
+    "caveats": "One local run per baseline on macOS legacy runtime; not io_uring evidence and not a production cross-platform benchmark. Snapshot-seeded baseline differs from the historical fixture process, but all measured writes use the real PersistentMemory::record_at path."
+  }
+}

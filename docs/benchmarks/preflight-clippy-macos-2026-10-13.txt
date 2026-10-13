@@ -1,0 +1,6 @@
+    Checking sqring-persist v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-persist)
+    Checking sqring-shard v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-shard)
+    Checking sqring-gateway v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-gateway)
+    Checking iouring-mcp-redis v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing)
+    Checking sqring-bench v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-bench)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.06s

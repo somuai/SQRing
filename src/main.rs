@@ -6,7 +6,7 @@ mod production;
 mod resp;
 
 use sqring_gateway::{CachePolicy, Gateway, HttpUpstream, RequestContext, StdioUpstream, Upstream};
-use sqring_memory::{HotTierConfig, MemoryStoreConfig};
+use sqring_memory::{HotTierConfig, MemoryCapacityLimits, MemoryStoreConfig};
 use sqring_shard::{ShardConfig, ShardedMemory};
 use std::{
     collections::HashMap,
@@ -144,6 +144,11 @@ async fn run_configured(config: production::DeploymentConfig) -> Result<(), Stri
             .ok_or_else(|| "shard_count must be positive".to_owned())?,
         queue_capacity,
         memory: memory_config,
+        capacity_limits: MemoryCapacityLimits {
+            max_agents: config.memory.max_agents,
+            max_total_records: config.memory.max_total_records,
+            max_total_bytes: config.memory.max_total_bytes,
+        },
     };
     let shards = match &config.native_memory_dir {
         Some(directory) => Some(
@@ -200,15 +205,7 @@ async fn run_configured(config: production::DeploymentConfig) -> Result<(), Stri
             })
         })
     });
-    let control = production::HttpControl::new(
-        metrics.clone(),
-        admission.clone(),
-        config
-            .local_agent_id
-            .clone()
-            .unwrap_or_else(|| "local".to_owned()),
-        readiness,
-    );
+    let control = production::HttpControl::new(metrics.clone(), admission.clone(), readiness);
 
     let terminate = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGTERM, terminate.clone())

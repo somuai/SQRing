@@ -7,7 +7,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use monoio::buf::FixedBufferRegistry;
@@ -16,8 +16,9 @@ use prometheus::{exponential_buckets, HistogramOpts, HistogramVec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqring_memory::{
-    CacheLookup, CacheWrite, MemoryError, MemoryRecord, MemoryStore, MemoryStoreConfig,
-    MemoryStoreImage, RecordId, RecordInput, RetrievedRecord, StoredCacheEntry, ToolCallCacheKey,
+    CacheLookup, CacheWrite, MemoryCapacityLimits, MemoryError, MemoryImageSize, MemoryRecord,
+    MemoryStore, MemoryStoreConfig, MemoryStoreImage, RecordId, RecordInput, RetrievedRecord,
+    StoredCacheEntry, ToolCallCacheKey,
 };
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -193,15 +194,43 @@ impl PartialEq for PersistError {
 pub struct PersistentMemory {
     store: MemoryStore,
     wal: WalWriter,
-    config: MemoryStoreConfig,
     directory: PathBuf,
     instance_id: u64,
     published_snapshot_sequence: Option<u64>,
+    last_commit_timings: PersistCommitTimings,
+}
+
+/// Stage timings for the most recent persistent mutation. Exposed so focused
+/// diagnostics can separate validation/preflight, durability I/O, and derived
+/// ANN maintenance rather than attributing total write latency to one stage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PersistCommitTimings {
+    pub preflight: Duration,
+    pub wal_sync: Duration,
+    pub authoritative_apply: Duration,
+    pub ann_update: Duration,
 }
 
 impl PersistentMemory {
     pub async fn recover(
         config: MemoryStoreConfig,
+        directory: impl AsRef<Path>,
+        shard_id: u32,
+        now: OffsetDateTime,
+    ) -> Result<Self, PersistError> {
+        Self::recover_with_capacity_limits(
+            config,
+            MemoryCapacityLimits::default(),
+            directory,
+            shard_id,
+            now,
+        )
+        .await
+    }
+
+    pub async fn recover_with_capacity_limits(
+        config: MemoryStoreConfig,
+        capacity_limits: MemoryCapacityLimits,
         directory: impl AsRef<Path>,
         shard_id: u32,
         now: OffsetDateTime,
@@ -221,12 +250,21 @@ impl PersistentMemory {
             Some(bytes) => {
                 let payload = decode_snapshot(&bytes, shard_id)?;
                 (
-                    MemoryStore::from_image(config.clone(), payload.image, now)?,
+                    MemoryStore::from_image_with_capacity_limits(
+                        config.clone(),
+                        payload.image,
+                        now,
+                        capacity_limits,
+                    )?,
                     payload.sequence,
                     true,
                 )
             }
-            None => (MemoryStore::new(config.clone())?, 0, false),
+            None => (
+                MemoryStore::new_with_capacity_limits(config.clone(), capacity_limits)?,
+                0,
+                false,
+            ),
         };
 
         let path = wal_path(&directory, shard_id);
@@ -262,7 +300,12 @@ impl PersistentMemory {
             .last()
             .map_or(snapshot_sequence, |frame| frame.sequence);
         ensure_snapshot_capacity(last_sequence, &recovered_image)?;
-        store = MemoryStore::from_image(config.clone(), recovered_image, now)?;
+        store = MemoryStore::from_image_with_capacity_limits(
+            config.clone(),
+            recovered_image,
+            now,
+            capacity_limits,
+        )?;
         if replay.discarded_tail {
             rewrite_file_atomically(&path, &bytes[..replay.valid_len], true).await?;
         }
@@ -271,10 +314,10 @@ impl PersistentMemory {
         Ok(Self {
             store,
             wal,
-            config,
             directory,
             instance_id: next_persistent_instance_id(),
             published_snapshot_sequence: has_snapshot.then_some(snapshot_sequence),
+            last_commit_timings: PersistCommitTimings::default(),
         })
     }
 
@@ -284,6 +327,10 @@ impl PersistentMemory {
 
     pub fn shard_id(&self) -> u32 {
         self.wal.shard_id
+    }
+
+    pub fn last_commit_timings(&self) -> PersistCommitTimings {
+        self.last_commit_timings
     }
 
     pub fn last_sequence(&self) -> u64 {
@@ -329,7 +376,7 @@ impl PersistentMemory {
         input: RecordInput,
         created_at: OffsetDateTime,
     ) -> Result<MemoryRecord, PersistError> {
-        let expected_id = self.store.export_image_at(created_at).next_record_id;
+        let expected_id = self.store.next_record_id();
         let operation = WalOperation::Record {
             expected_id,
             input,
@@ -404,14 +451,23 @@ impl PersistentMemory {
         now: OffsetDateTime,
         checkpoint_threshold: u64,
     ) -> Result<MutationResult, PersistError> {
-        // The reference implementation is intentionally correctness-first:
-        // validate the complete mutation against a reconstructed image before
-        // making it durable. This ensures invalid requests never enter the WAL.
+        self.commit_with_limits(operation, now, checkpoint_threshold, MAX_SNAPSHOT_PAYLOAD)
+            .await
+    }
+
+    async fn commit_with_limits(
+        &mut self,
+        operation: WalOperation,
+        now: OffsetDateTime,
+        checkpoint_threshold: u64,
+        snapshot_limit: usize,
+    ) -> Result<MutationResult, PersistError> {
+        self.last_commit_timings = PersistCommitTimings::default();
+        let preflight_started = Instant::now();
+        // The store was fully validated at recovery. Preview the affected delta
+        // without mutation; rejected operations never reach the durable WAL.
         self.store.purge_expired_at(now);
-        let image = self.store.export_image_at(now);
-        let mut preflight =
-            MemoryStore::from_image_for_validation(self.config.clone(), image, now)?;
-        let expected = apply_operation(&mut preflight, &operation)?;
+        let (expected, image_size) = preview_operation(&self.store, &operation)?;
         let operation_bytes = serde_json::to_vec(&operation)?;
         if operation_bytes.len() > MAX_FRAME_PAYLOAD {
             return Err(PersistError::WalOperationCapacityExceeded {
@@ -424,7 +480,14 @@ impl PersistentMemory {
             .last_sequence
             .checked_add(1)
             .ok_or(PersistError::SequenceExhausted)?;
-        ensure_snapshot_capacity(next_sequence, &preflight.export_image_at(now))?;
+        let snapshot_bytes = snapshot_payload_len(next_sequence, image_size)?;
+        if snapshot_bytes > snapshot_limit {
+            return Err(PersistError::SnapshotCapacityExceeded {
+                actual: snapshot_bytes,
+                limit: snapshot_limit,
+            });
+        }
+        self.last_commit_timings.preflight = preflight_started.elapsed();
 
         // Checkpoint the already-acknowledged prefix before appending the new
         // operation. A snapshot failure therefore cannot return an error for a
@@ -434,14 +497,18 @@ impl PersistentMemory {
             self.publish_snapshot(plan).await?;
         }
 
-        let wal_started = std::time::Instant::now();
+        let wal_started = Instant::now();
         self.wal.append(&operation).await?;
+        self.last_commit_timings.wal_sync = wal_started.elapsed();
         persistence_metrics()
             .wal_write_latency
             .with_label_values(&[&self.wal.shard_id.to_string()])
             .observe(wal_started.elapsed().as_secs_f64());
+        let apply_started = Instant::now();
         let actual = apply_operation(&mut self.store, &operation)
             .map_err(|error| PersistError::Invariant(error.to_string()))?;
+        self.last_commit_timings.authoritative_apply = apply_started.elapsed();
+        self.last_commit_timings.ann_update = self.store.last_ann_update_duration();
         if actual != expected {
             return Err(PersistError::Invariant(
                 "preflight result did not match authoritative application".to_owned(),
@@ -686,6 +753,12 @@ pub fn decode_wal(
 
 fn encode_snapshot(shard_id: u32, payload: &SnapshotPayload) -> Result<Vec<u8>, PersistError> {
     let body = serde_json::to_vec(payload)?;
+    if body.len() > MAX_SNAPSHOT_PAYLOAD {
+        return Err(PersistError::SnapshotCapacityExceeded {
+            actual: body.len(),
+            limit: MAX_SNAPSHOT_PAYLOAD,
+        });
+    }
     encode_frame_with_limit(
         SNAPSHOT_MAGIC,
         shard_id,
@@ -847,6 +920,75 @@ pub fn goal9_benchmark_payloads() -> Result<(Vec<u8>, Vec<u8>), PersistError> {
         },
     )?;
     Ok((wal, snapshot))
+}
+
+fn snapshot_payload_len(sequence: u64, size: MemoryImageSize) -> Result<usize, PersistError> {
+    let empty = MemoryStoreImage {
+        format_version: MemoryStoreImage::FORMAT_VERSION,
+        next_record_id: size.next_record_id,
+        records: Vec::new(),
+        cache: Vec::new(),
+    };
+    let envelope = serde_json::to_vec(&SnapshotPayloadRef {
+        sequence,
+        image: &empty,
+    })?
+    .len();
+    envelope
+        .checked_add(size.record_entry_bytes)
+        .and_then(|value| value.checked_add(size.cache_entry_bytes))
+        .and_then(|value| value.checked_add(size.record_count.saturating_sub(1)))
+        .and_then(|value| value.checked_add(size.cache_count.saturating_sub(1)))
+        .ok_or_else(|| PersistError::Invariant("snapshot size accounting overflow".into()))
+}
+
+fn preview_operation(
+    store: &MemoryStore,
+    operation: &WalOperation,
+) -> Result<(MutationResult, MemoryImageSize), PersistError> {
+    Ok(match operation {
+        WalOperation::Record {
+            expected_id,
+            input,
+            created_at,
+        } => {
+            let preview = store.preview_record_at(input, *created_at)?;
+            if preview.result.id != *expected_id {
+                return Err(PersistError::RecordIdMismatch {
+                    expected: *expected_id,
+                    actual: preview.result.id,
+                });
+            }
+            (MutationResult::Record(preview.result), preview.image_size)
+        }
+        WalOperation::RecordDelete {
+            agent_id,
+            record_id,
+        } => {
+            let preview = store.preview_record_delete(agent_id, *record_id)?;
+            (
+                MutationResult::RecordDeleted(preview.result),
+                preview.image_size,
+            )
+        }
+        WalOperation::CachePut {
+            key,
+            result,
+            ttl_nanos,
+            now,
+        } => {
+            let preview =
+                store.preview_cache_put_at(key, result, Duration::from_nanos(*ttl_nanos), *now)?;
+            (MutationResult::CachePut(preview.result), preview.image_size)
+        }
+        WalOperation::CacheDelete { key } => {
+            let preview = store.preview_cache_delete(key)?;
+            (
+                MutationResult::CacheDeleted(preview.result),
+                preview.image_size,
+            )
+        }
+    })
 }
 
 fn apply_operation(
@@ -1015,6 +1157,201 @@ mod tests {
     use serde_json::json;
     use sqring_memory::HotTierConfig;
 
+    // The previous write-path validator is deliberately retained here as an
+    // expensive oracle. It imports the full image, applies the candidate, and
+    // serializes the resulting snapshot; production never calls it.
+    fn full_reconstruction_preview(
+        store: &MemoryStore,
+        operation: &WalOperation,
+        now: OffsetDateTime,
+        limits: MemoryCapacityLimits,
+        sequence: u64,
+    ) -> Result<(MutationResult, MemoryStoreImage), PersistError> {
+        let mut reconstructed = MemoryStore::from_image_for_validation_with_capacity_limits(
+            store.config().clone(),
+            store.export_image_at(now),
+            now,
+            limits,
+        )?;
+        let (result, image) = if let WalOperation::Record {
+            input,
+            expected_id,
+            created_at,
+        } = operation
+        {
+            // Independent reference: construct the candidate image and validate
+            // it using full import, without calling the new record preview.
+            // Validate dimension/input rules before retention, matching the
+            // original record operation's error ordering.
+            if input.agent_id.is_empty() {
+                return Err(MemoryError::InvalidInput("agent_id must be non-empty").into());
+            }
+            if input.content.is_empty() {
+                return Err(MemoryError::InvalidInput("content must be non-empty").into());
+            }
+            let metadata = input
+                .metadata
+                .as_object()
+                .cloned()
+                .ok_or(MemoryError::InvalidInput("metadata must be a JSON object"))?;
+            let mut image = reconstructed.export_image_at(now);
+            if image.next_record_id == RecordId::MAX {
+                return Err(MemoryError::RecordIdExhausted.into());
+            }
+            if let Some(vector) = &input.vector {
+                if vector.is_empty() {
+                    return Err(MemoryError::InvalidInput("vector must be non-empty").into());
+                }
+                if vector.len() > store.config().max_vector_dimensions {
+                    return Err(MemoryError::CapacityExceeded {
+                        resource: "vector dimensions",
+                        limit: store.config().max_vector_dimensions,
+                    }
+                    .into());
+                }
+                if vector.iter().any(|value| !value.is_finite()) {
+                    return Err(MemoryError::NonFiniteVector.into());
+                }
+                if let Some(dimension) = image
+                    .records
+                    .iter()
+                    .filter(|entry| entry.record.agent_id == input.agent_id)
+                    .find_map(|entry| entry.vector.as_ref().map(Vec::len))
+                {
+                    if dimension != vector.len() {
+                        return Err(MemoryError::EmbeddingDimensionMismatch {
+                            expected: dimension,
+                            actual: vector.len(),
+                        }
+                        .into());
+                    }
+                }
+            }
+            let count = image
+                .records
+                .iter()
+                .filter(|entry| entry.record.agent_id == input.agent_id)
+                .count();
+            if count >= store.config().max_records {
+                let oldest = image
+                    .records
+                    .iter()
+                    .position(|entry| entry.record.agent_id == input.agent_id)
+                    .unwrap();
+                image.records.remove(oldest);
+            }
+            let record = MemoryRecord {
+                id: image.next_record_id,
+                agent_id: input.agent_id.clone(),
+                content: input.content.clone(),
+                metadata,
+                created_at: *created_at,
+                vector_indexed: input.vector.is_some(),
+            };
+            image.next_record_id += 1;
+            image.records.push(sqring_memory::StoredRecord {
+                record: record.clone(),
+                vector: input.vector.clone(),
+            });
+            let validated = MemoryStore::from_image_for_validation_with_capacity_limits(
+                store.config().clone(),
+                image,
+                now,
+                limits,
+            )?;
+            if record.id != *expected_id {
+                return Err(PersistError::RecordIdMismatch {
+                    expected: *expected_id,
+                    actual: record.id,
+                });
+            }
+            (
+                MutationResult::Record(record),
+                validated.export_image_at(now),
+            )
+        } else {
+            // Existing cache/delete methods are independent of preview methods.
+            let result = apply_operation(&mut reconstructed, operation)?;
+            (result, reconstructed.export_image_at(now))
+        };
+        ensure_snapshot_capacity(sequence, &image)?;
+        Ok((result, image))
+    }
+
+    fn incremental_differential_cases() -> u32 {
+        std::env::var("SQRING_PERSIST_DIFF_CASES")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|cases| *cases > 0)
+            .unwrap_or(256)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(incremental_differential_cases()))]
+        #[test]
+        fn incremental_preview_matches_full_reconstruction(
+            steps in prop::collection::vec((0_u8..8, 0_u8..6, 0_u8..12, 0_u8..8), 1..100),
+            max_records in 1_usize..6,
+            max_agents in 1_usize..5,
+            byte_limit in 500_usize..10_000,
+        ) {
+            let cfg = MemoryStoreConfig { max_records, max_cache_entries: 3,
+                max_vector_dimensions: 4, max_retrieve_limit: 10, hot_tier: None };
+            let limits = MemoryCapacityLimits { max_agents, max_total_records: 7,
+                max_total_bytes: byte_limit };
+            let mut store = MemoryStore::new_with_capacity_limits(cfg, limits).unwrap();
+            for (index, (kind, agent, id, variant)) in steps.into_iter().enumerate() {
+                let now = instant(index as i64 + 1);
+                store.purge_expired_at(now);
+                let agent = if agent == 5 { String::new() } else { format!("agent-{agent}") };
+                let key = ToolCallCacheKey::new(agent.clone(), "tool", json!({"nested":{"b":id,"a":1}}));
+                let operation = match kind {
+                    0..=3 => {
+                        let mut input = RecordInput::new(agent, if variant == 0 { String::new() }
+                            else { format!("quoted\\\"unicode-λ-{}", "x".repeat(usize::from(id) * 200)) });
+                        input.vector = match variant { 1 => Some(vec![1.0, 0.5]),
+                            2 => Some(vec![0.5, 1.0, 0.25]), 3 => Some(vec![]),
+                            4 => Some(vec![0.1;5]), _ => None };
+                        if variant == 5 { input.metadata = Value::Null; }
+                        WalOperation::Record { expected_id: if variant == 6 {
+                            store.next_record_id().saturating_sub(1)
+                        } else { store.next_record_id() }, input, created_at: now }
+                    }
+                    4 => WalOperation::RecordDelete { agent_id: agent, record_id: u64::from(id) },
+                    5 | 6 => WalOperation::CachePut { key,
+                        result: if variant == 0 { json!([]) } else { json!({"value":"x".repeat(usize::from(id)*200)}) },
+                        ttl_nanos: u64::from(variant) * 1_000_000_000, now },
+                    _ => WalOperation::CacheDelete { key },
+                };
+                let before = store.export_image_at(now);
+                let preview = preview_operation(&store, &operation);
+                let oracle = full_reconstruction_preview(&store, &operation, now, limits, index as u64 + 1);
+                match (preview, oracle) {
+                    (Ok((expected, size)), Ok((old_result, mut old_image))) => {
+                        prop_assert_eq!(&expected, &old_result);
+                        let actual = apply_operation(&mut store, &operation).unwrap();
+                        prop_assert_eq!(actual, expected);
+                        let mut image = store.export_image_at(now);
+                        image.cache.sort_by(|a,b| a.canonical_key.cmp(&b.canonical_key));
+                        old_image.cache.sort_by(|a,b| a.canonical_key.cmp(&b.canonical_key));
+                        prop_assert_eq!(&image, &old_image);
+                        prop_assert_eq!(size, store.image_size());
+                        let serialized = serde_json::to_vec(&SnapshotPayloadRef { sequence:index as u64 + 1, image:&image }).unwrap();
+                        prop_assert_eq!(snapshot_payload_len(index as u64 + 1, size).unwrap(), serialized.len());
+                        // The next image must itself satisfy every recovery invariant.
+                        prop_assert!(MemoryStore::from_image_for_validation_with_capacity_limits(
+                            store.config().clone(), image, now, limits).is_ok());
+                    }
+                    (Err(new), Err(old)) => {
+                        prop_assert_eq!(new.to_string(), old.to_string());
+                        prop_assert_eq!(store.export_image_at(now), before);
+                    }
+                    (new, old) => prop_assert!(false, "preview/oracle disagree: {new:?} vs {old:?}"),
+                }
+            }
+        }
+    }
+
     fn config() -> MemoryStoreConfig {
         MemoryStoreConfig {
             max_records: 8,
@@ -1031,6 +1368,420 @@ mod tests {
 
     fn instant(seconds: i64) -> OffsetDateTime {
         OffsetDateTime::from_unix_timestamp(seconds).unwrap()
+    }
+
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
+    async fn incremental_snapshot_capacity_rejects_before_durable_append() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut memory = PersistentMemory::recover(config(), directory.path(), 90, instant(0))
+            .await
+            .unwrap();
+        let operation = WalOperation::Record {
+            expected_id: 1,
+            input: input("bounded", Some(vec![0.5, 1.0])),
+            created_at: instant(1),
+        };
+        let (_, size) = preview_operation(memory.store(), &operation).unwrap();
+        let expected_len = snapshot_payload_len(1, size).unwrap();
+        let old = memory.store().export_image_at(instant(1));
+        assert_eq!(
+            memory
+                .commit_with_limits(operation.clone(), instant(1), u64::MAX, expected_len - 1)
+                .await,
+            Err(PersistError::SnapshotCapacityExceeded {
+                actual: expected_len,
+                limit: expected_len - 1
+            })
+        );
+        assert_eq!(memory.last_sequence(), 0);
+        assert_eq!(memory.store().export_image_at(instant(1)), old);
+        memory
+            .commit_with_limits(operation, instant(1), u64::MAX, expected_len)
+            .await
+            .unwrap();
+        assert_eq!(memory.last_sequence(), 1);
+        let serialized = serde_json::to_vec(&SnapshotPayload {
+            sequence: 1,
+            image: memory.store().export_image_at(instant(1)),
+        })
+        .unwrap();
+        assert_eq!(serialized.len(), expected_len);
+        let plan = memory.begin_snapshot(instant(1));
+        memory.publish_snapshot(plan).await.unwrap();
+        drop(memory);
+        let recovered = PersistentMemory::recover(config(), directory.path(), 90, instant(2))
+            .await
+            .unwrap();
+        assert_eq!(recovered.last_sequence(), 1);
+        assert_eq!(recovered.store().record_count(), 1);
+        assert_eq!(recovered.store().next_record_id(), 2);
+    }
+
+    fn ann_diagnostic_record(
+        id: usize,
+        now: OffsetDateTime,
+        compact: bool,
+    ) -> sqring_memory::StoredRecord {
+        use serde_json::Map;
+        use sqring_memory::{MemoryRecord, StoredRecord};
+
+        let vector = (0_usize..1_536)
+            .map(|dimension| {
+                let value = id
+                    .wrapping_mul(1_664_525)
+                    .wrapping_add(dimension.wrapping_mul(1_013_904_223));
+                let value = ((value % 20_001) as f32 - 10_000.0) / 10_000.0;
+                if compact {
+                    (value * 100.0).round() / 100.0
+                } else {
+                    value
+                }
+            })
+            .collect();
+        StoredRecord {
+            record: MemoryRecord {
+                id: id as u64,
+                agent_id: "ann-timing-agent".to_owned(),
+                content: format!("record-{id}"),
+                metadata: Map::new(),
+                created_at: now,
+                vector_indexed: true,
+            },
+            vector: Some(vector),
+        }
+    }
+
+    fn ann_diagnostic_image(record_count: usize, now: OffsetDateTime) -> MemoryStoreImage {
+        let compact = std::env::var("SQRING_ANN_DIAGNOSTIC_COMPACT").is_ok_and(|v| v == "1");
+        ann_diagnostic_image_with_precision(record_count, now, compact)
+    }
+
+    fn ann_diagnostic_image_with_precision(
+        record_count: usize,
+        now: OffsetDateTime,
+        compact: bool,
+    ) -> MemoryStoreImage {
+        let records = (1..=record_count)
+            .map(|id| ann_diagnostic_record(id, now, compact))
+            .collect();
+        MemoryStoreImage {
+            format_version: MemoryStoreImage::FORMAT_VERSION,
+            next_record_id: record_count as u64 + 1,
+            records,
+            cache: Vec::new(),
+        }
+    }
+
+    #[test]
+    #[ignore = "exact JSON snapshot-size capacity diagnostic; run explicitly with --release"]
+    fn dense_snapshot_record_ceiling_under_format_v1_limit() {
+        let now = instant(1);
+        let mut record_entry_bytes = 0_usize;
+        let mut last_fit = 0;
+        for id in 1..=100_000 {
+            let entry = ann_diagnostic_record(id, now, false);
+            record_entry_bytes += serde_json::to_vec(&entry).unwrap().len();
+            let payload_len = snapshot_payload_len(
+                0,
+                MemoryImageSize {
+                    next_record_id: id as u64 + 1,
+                    record_count: id,
+                    record_entry_bytes,
+                    cache_count: 0,
+                    cache_entry_bytes: 0,
+                },
+            )
+            .unwrap();
+            if [1_000, 10_000, 50_000, 100_000].contains(&id) {
+                println!("dense_snapshot_capacity records={id} json_payload_bytes={payload_len}");
+            }
+            if payload_len <= MAX_SNAPSHOT_PAYLOAD {
+                last_fit = id;
+            } else if last_fit + 1 == id {
+                println!("dense_snapshot_capacity first_rejected_records={id} json_payload_bytes={payload_len}");
+            }
+        }
+        println!("dense_snapshot_capacity last_fitting_records={last_fit} limit_bytes={MAX_SNAPSHOT_PAYLOAD}");
+        assert!(last_fit > 10_000 && last_fit < 50_000);
+    }
+
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
+    #[ignore = "large default-capacity snapshot/recovery verification"]
+    async fn default_record_cap_with_small_records_snapshots_and_recovers() {
+        use sqring_memory::{MemoryRecord, StoredRecord};
+
+        let directory = tempfile::tempdir().unwrap();
+        let now = instant(1);
+        let image = MemoryStoreImage {
+            format_version: MemoryStoreImage::FORMAT_VERSION,
+            next_record_id: 100_001,
+            records: (1..=100_000_u64)
+                .map(|id| StoredRecord {
+                    record: MemoryRecord {
+                        id,
+                        agent_id: format!("agent-{}", (id - 1) / 10),
+                        content: "small".into(),
+                        metadata: serde_json::Map::new(),
+                        created_at: now,
+                        vector_indexed: false,
+                    },
+                    vector: None,
+                })
+                .collect(),
+            cache: Vec::new(),
+        };
+        let bytes = encode_snapshot(92, &SnapshotPayload { sequence: 0, image }).unwrap();
+        println!(
+            "default_cap_snapshot records=100000 file_bytes={}",
+            bytes.len()
+        );
+        std::fs::write(snapshot_path(directory.path(), 92), bytes).unwrap();
+        let mut recovered = PersistentMemory::recover_with_capacity_limits(
+            MemoryStoreConfig {
+                max_records: 10_000,
+                max_cache_entries: 10_000,
+                max_vector_dimensions: 1_536,
+                max_retrieve_limit: 10,
+                hot_tier: None,
+            },
+            MemoryCapacityLimits::default(),
+            directory.path(),
+            92,
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(recovered.store().record_count(), 100_000);
+        assert_eq!(recovered.next_record_id(), 100_001);
+        assert_eq!(
+            recovered.retrieve("agent-9999", None, 10).unwrap().len(),
+            10
+        );
+    }
+
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
+    #[ignore = "large checkpoint/recovery timing diagnostic; run explicitly"]
+    async fn checkpoint_and_recovery_cost_at_declared_sizes() {
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+
+        fn rss_bytes() -> usize {
+            let output = std::process::Command::new("ps")
+                .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .trim()
+                .parse::<usize>()
+                .unwrap()
+                * 1024
+        }
+
+        let now = instant(1);
+        for (size, compact) in [(1_000, false), (10_000, false), (50_000, true)] {
+            let directory = match std::env::var("SQRING_DIAGNOSTIC_TMPDIR") {
+                Ok(path) => tempfile::Builder::new()
+                    .prefix("sqring-checkpoint-")
+                    .tempdir_in(path)
+                    .unwrap(),
+                Err(_) => tempfile::tempdir().unwrap(),
+            };
+            let image = ann_diagnostic_image_with_precision(size, now, compact);
+            let seed = encode_snapshot(93, &SnapshotPayload { sequence: 0, image }).unwrap();
+            let seed_bytes = seed.len();
+            std::fs::write(snapshot_path(directory.path(), 93), seed).unwrap();
+            let config = MemoryStoreConfig {
+                max_records: size + 2,
+                max_cache_entries: 8,
+                max_vector_dimensions: 1_536,
+                max_retrieve_limit: 10,
+                hot_tier: None,
+            };
+            let limits = MemoryCapacityLimits {
+                max_total_bytes: 4 * 1024 * 1024 * 1024,
+                ..MemoryCapacityLimits::default()
+            };
+            let mut store = PersistentMemory::recover_with_capacity_limits(
+                config.clone(),
+                limits,
+                directory.path(),
+                93,
+                now,
+            )
+            .await
+            .unwrap();
+            let mut extra = RecordInput::new("ann-timing-agent", "checkpoint cut");
+            extra.vector = Some(vec![0.5; 1_536]);
+            store.record_at(extra, now).await.unwrap();
+            let rss_before_bytes = rss_bytes();
+            let sampling = Arc::new(AtomicBool::new(true));
+            let sampled_peak = Arc::new(AtomicUsize::new(rss_before_bytes));
+            let sampling_thread = {
+                let sampling = sampling.clone();
+                let sampled_peak = sampled_peak.clone();
+                std::thread::spawn(move || {
+                    while sampling.load(Ordering::Acquire) {
+                        sampled_peak.fetch_max(rss_bytes(), Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                })
+            };
+            let capture_started = Instant::now();
+            let plan = store.begin_snapshot(now);
+            let capture_us = capture_started.elapsed().as_micros();
+            let publish_started = Instant::now();
+            store.publish_snapshot(plan).await.unwrap();
+            let publish_us = publish_started.elapsed().as_micros();
+            sampling.store(false, Ordering::Release);
+            sampling_thread.join().unwrap();
+            let rss_after_bytes = rss_bytes();
+            let rss_sampled_peak_bytes = sampled_peak.load(Ordering::Relaxed).max(rss_after_bytes);
+            drop(store);
+            let recovery_started = Instant::now();
+            let recovered = PersistentMemory::recover_with_capacity_limits(
+                config,
+                limits,
+                directory.path(),
+                93,
+                now,
+            )
+            .await
+            .unwrap();
+            let recovery_us = recovery_started.elapsed().as_micros();
+            assert_eq!(recovered.store().record_count(), size + 1);
+            println!(
+                "checkpoint_cost records={size} compact_two_decimals={compact} seed_file_bytes={seed_bytes} capture_us={capture_us} publish_us={publish_us} recovery_us={recovery_us} rss_before_bytes={rss_before_bytes} rss_sampled_peak_bytes={rss_sampled_peak_bytes} rss_after_bytes={rss_after_bytes}"
+            );
+        }
+    }
+
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
+    #[ignore = "local timing diagnostic; run explicitly with --release --ignored"]
+    async fn persistent_ann_writes_scale_at_100_1000_and_5000_records() {
+        use sqring_memory::{MemoryStoreConfig, RecordInput};
+        use std::io::Write;
+
+        let sizes = std::env::var("SQRING_ANN_DIAGNOSTIC_SIZES")
+            .unwrap_or_else(|_| "100,1000,5000,10000,50000".into())
+            .split(',')
+            .map(|value| value.parse::<usize>().expect("positive diagnostic size"))
+            .collect::<Vec<_>>();
+        const TIMED_WRITES: usize = 20;
+        let compact = std::env::var("SQRING_ANN_DIAGNOSTIC_COMPACT").is_ok_and(|v| v == "1");
+        println!("persistent_scale_condition vector_dimensions=1536 compact_two_decimals={compact} accounted_byte_quota=4294967296 snapshot_payload_limit={MAX_SNAPSHOT_PAYLOAD}");
+        let now = instant(1);
+        let config = MemoryStoreConfig {
+            max_records: sizes.iter().max().unwrap() + TIMED_WRITES + 1,
+            max_cache_entries: 8,
+            max_vector_dimensions: 1_536,
+            max_retrieve_limit: 10,
+            hot_tier: None,
+        };
+
+        for size in sizes {
+            println!("persistent_scale_fixture_begin target_records={size}");
+            std::io::stdout().flush().unwrap();
+            let directory = tempfile::tempdir().expect("temporary persistence directory");
+            let image = ann_diagnostic_image(size, now);
+            let snapshot = match encode_snapshot(91, &SnapshotPayload { sequence: 0, image }) {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    println!("persistent_scale_infeasible target_records={size} error={error}");
+                    continue;
+                }
+            };
+            std::fs::write(snapshot_path(directory.path(), 91), snapshot)
+                .expect("write snapshot-seeded diagnostic fixture");
+            let mut memory = PersistentMemory::recover_with_capacity_limits(
+                config.clone(),
+                MemoryCapacityLimits {
+                    max_total_bytes: 4 * 1024 * 1024 * 1024,
+                    ..MemoryCapacityLimits::default()
+                },
+                directory.path(),
+                91,
+                now,
+            )
+            .await
+            .expect("recover snapshot-seeded persistent memory");
+            let ann_active_before = memory.store().ann_index_active("ann-timing-agent");
+            assert_eq!(
+                ann_active_before,
+                size >= 1_001,
+                "ANN activation state at baseline size {size}"
+            );
+            let mut totals = Vec::with_capacity(TIMED_WRITES);
+            let mut preflight = Vec::with_capacity(TIMED_WRITES);
+            let mut wal = Vec::with_capacity(TIMED_WRITES);
+            let mut ann = Vec::with_capacity(TIMED_WRITES);
+            for _ in 0..TIMED_WRITES {
+                let sequence = memory.next_record_id() as usize;
+                let vector = (0_usize..1_536)
+                    .map(|dimension| {
+                        let value = sequence
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(dimension.wrapping_mul(1_013_904_223));
+                        let value = ((value % 20_001) as f32 - 10_000.0) / 10_000.0;
+                        if compact {
+                            (value * 100.0).round() / 100.0
+                        } else {
+                            value
+                        }
+                    })
+                    .collect();
+                let mut input = RecordInput::new("ann-timing-agent", format!("record-{sequence}"));
+                input.vector = Some(vector);
+                let started = Instant::now();
+                let record = memory
+                    .record_at(input, now)
+                    .await
+                    .expect("measured persistent write");
+                let total_us = started.elapsed().as_secs_f64() * 1_000_000.0;
+                let stages = memory.last_commit_timings();
+                let preflight_us = stages.preflight.as_secs_f64() * 1_000_000.0;
+                let wal_us = stages.wal_sync.as_secs_f64() * 1_000_000.0;
+                let ann_us = stages.ann_update.as_secs_f64() * 1_000_000.0;
+                totals.push(total_us);
+                preflight.push(preflight_us);
+                wal.push(wal_us);
+                ann.push(ann_us);
+                println!(
+                    "persistent_scale target_records={size} actual_records={} record_id={} total_us={total_us:.3} preflight_us={preflight_us:.3} wal_write_sync_us={wal_us:.3} authoritative_apply_us={:.3} ann_update_us={ann_us:.3} ann_active={}",
+                    memory.store().record_count(),
+                    record.id,
+                    stages.authoritative_apply.as_secs_f64() * 1_000_000.0,
+                    memory.store().ann_index_active("ann-timing-agent")
+                );
+                std::io::stdout().flush().expect("flush diagnostic output");
+            }
+            let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
+            let percentile = |values: &[f64], percent: usize| {
+                let mut values = values.to_vec();
+                values.sort_by(f64::total_cmp);
+                values[(values.len() * percent).div_ceil(100) - 1]
+            };
+            println!(
+                "persistent_scale_summary target_records={size} samples={TIMED_WRITES} total_p50_us={:.3} total_max_of_20_us={:.3} total_mean_us={:.3} preflight_mean_us={:.3} wal_write_sync_mean_us={:.3} ann_update_mean_us={:.3} ann_active_before={ann_active_before}",
+                percentile(&totals, 50),
+                percentile(&totals, 99),
+                mean(&totals),
+                mean(&preflight),
+                mean(&wal),
+                mean(&ann)
+            );
+        }
     }
 
     fn input(content: impl Into<String>, vector: Option<Vec<f32>>) -> RecordInput {
@@ -1255,6 +2006,45 @@ mod tests {
             .unwrap();
         assert_eq!(recovered.store().export_image_at(instant(14)), expected);
         assert_eq!(recovered.last_sequence(), 8);
+    }
+
+    #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]
+    #[cfg_attr(feature = "io-uring-runtime", monoio::test(driver = "uring"))]
+    #[cfg_attr(feature = "legacy-runtime", monoio::test(driver = "legacy"))]
+    async fn recovery_fails_closed_when_wal_exceeds_assigned_shard_budget() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut persistent = PersistentMemory::recover(config(), directory.path(), 27, instant(0))
+            .await
+            .unwrap();
+        persistent
+            .record_at(input("first", None), instant(1))
+            .await
+            .unwrap();
+        persistent
+            .record_at(RecordInput::new("agent-b", "second"), instant(2))
+            .await
+            .unwrap();
+        drop(persistent);
+
+        let recovered = PersistentMemory::recover_with_capacity_limits(
+            config(),
+            MemoryCapacityLimits {
+                max_agents: 1,
+                max_total_records: 2,
+                max_total_bytes: 1_000_000,
+            },
+            directory.path(),
+            27,
+            instant(3),
+        )
+        .await;
+        assert!(matches!(
+            recovered,
+            Err(PersistError::Memory(MemoryError::CapacityExceeded {
+                resource: "agents per shard",
+                limit: 1,
+            }))
+        ));
     }
 
     #[cfg_attr(feature = "fusion-runtime", monoio::test_all)]

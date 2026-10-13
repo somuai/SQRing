@@ -1,0 +1,36 @@
+   Compiling sqring-memory v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-memory)
+   Compiling futures-io v0.3.34
+   Compiling parking v2.2.1
+   Compiling core_affinity v0.8.3
+   Compiling xxhash-rust v0.8.18
+   Compiling futures-lite v2.6.1
+   Compiling sqring-persist v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-persist)
+   Compiling sqring-shard v0.1.0 (/Users/soumyajitghosh/Downloads/SQRing/crates/sqring-shard)
+    Finished `release` profile [optimized] target(s) in 3.81s
+     Running unittests src/lib.rs (target/release/deps/sqring_shard-82d21b6cf132619f)
+
+running 1 test
+same_shard_delay baseline_records=1000 trial=1 path=full_preflight_emulation write_us=90475.292 queued_read_us=90498.958
+same_shard_delay baseline_records=1000 trial=1 path=incremental write_us=1038.250 queued_read_us=1054.291
+same_shard_delay baseline_records=1000 trial=2 path=full_preflight_emulation write_us=83928.833 queued_read_us=83951.125
+same_shard_delay baseline_records=1000 trial=2 path=incremental write_us=1362.958 queued_read_us=1378.125
+same_shard_delay baseline_records=1000 trial=3 path=full_preflight_emulation write_us=89646.417 queued_read_us=89665.334
+same_shard_delay baseline_records=1000 trial=3 path=incremental write_us=1688.625 queued_read_us=1704.875
+same_shard_delay baseline_records=1000 trial=4 path=full_preflight_emulation write_us=93462.208 queued_read_us=93493.250
+same_shard_delay baseline_records=1000 trial=4 path=incremental write_us=2121.375 queued_read_us=2134.500
+same_shard_delay baseline_records=1000 trial=5 path=full_preflight_emulation write_us=85618.834 queued_read_us=85648.375
+same_shard_delay baseline_records=1000 trial=5 path=incremental write_us=2419.458 queued_read_us=2437.792
+same_shard_delay baseline_records=5000 trial=1 path=full_preflight_emulation write_us=453022.459 queued_read_us=453047.083
+same_shard_delay baseline_records=5000 trial=1 path=incremental write_us=989.417 queued_read_us=1000.000
+same_shard_delay baseline_records=5000 trial=2 path=full_preflight_emulation write_us=427502.875 queued_read_us=427524.667
+same_shard_delay baseline_records=5000 trial=2 path=incremental write_us=1240.250 queued_read_us=1250.167
+same_shard_delay baseline_records=5000 trial=3 path=full_preflight_emulation write_us=495170.333 queued_read_us=495194.417
+same_shard_delay baseline_records=5000 trial=3 path=incremental write_us=1558.250 queued_read_us=1575.875
+same_shard_delay baseline_records=5000 trial=4 path=full_preflight_emulation write_us=418088.625 queued_read_us=418113.667
+same_shard_delay baseline_records=5000 trial=4 path=incremental write_us=1842.750 queued_read_us=1854.083
+same_shard_delay baseline_records=5000 trial=5 path=full_preflight_emulation write_us=412915.291 queued_read_us=412939.208
+same_shard_delay baseline_records=5000 trial=5 path=incremental write_us=2210.000 queued_read_us=2218.750
+test tests::same_shard_read_delay_during_persistent_write ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 11.12s
+

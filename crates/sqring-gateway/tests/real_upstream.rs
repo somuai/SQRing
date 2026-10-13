@@ -32,6 +32,7 @@ fn memory() -> ShardedMemory {
     ShardedMemory::new(ShardConfig {
         shard_count: NonZeroUsize::new(1).unwrap(),
         queue_capacity: NonZeroUsize::new(64).unwrap(),
+        capacity_limits: Default::default(),
         memory: MemoryStoreConfig {
             max_records: 64,
             max_cache_entries: 64,

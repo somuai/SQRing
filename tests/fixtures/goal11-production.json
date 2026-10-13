@@ -8,9 +8,15 @@
     "burst": 100,
     "tokens_per_second": 50.0,
     "max_agents": 64,
-    "idle_ttl_seconds": 300
+    "idle_ttl_seconds": 300,
+    "peer_burst": 10000,
+    "peer_tokens_per_second": 1000.0,
+    "max_peers": 64
   },
   "memory": {
+    "max_agents": 10000,
+    "max_total_records": 100000,
+    "max_total_bytes": 1073741824,
     "max_records_per_agent": 512,
     "max_cache_entries": 4096,
     "max_vector_dimensions": 4096,
@@ -24,6 +30,5 @@
   },
   "tracing_filter": "warn",
   "shard_count": 2,
-  "shard_queue_capacity": 1024,
-  "local_agent_id": "goal11-soak"
+  "shard_queue_capacity": 1024
 }

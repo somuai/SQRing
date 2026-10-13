@@ -31,6 +31,26 @@ on either newer revision must supply the matching `Mcp-Protocol-Version`
 header. The older HTTP revision remains covered by the original Goal 3
 conformance suite.
 
+### Current MCP revision compatibility note (checked 2026-10-13)
+
+SQRing's Streamable HTTP implementation targets the pre-`2026-07-28`
+initialize/session model: clients initialize, receive `Mcp-Session-Id`, and
+send it on later requests. MCP `2026-07-28` retires that exchange and session
+header and instead uses stateless per-request metadata, `Mcp-Method`/`Mcp-Name`
+routing headers, and MRTR for server-to-client round trips. The release
+announcement establishes a formal twelve-month minimum deprecation window, but
+its text calls initialize/session **retired** and specifically assigns the
+twelve-month statement to Roots, Sampling, and Logging (and a year-long off-ramp
+to legacy HTTP+SSE). This document therefore does not claim a twelve-month
+compatibility grace period for the old initialize/session behavior. Supporting
+the current stateless/MRTR model is tracked as a protocol-compatibility item;
+under the present release plan it is not a prerequisite for Goal 15 preparation.
+This is a disclosed interoperability gap, not a conformance claim.
+
+Sources: [MCP 2026-07-28 release announcement](https://blog.modelcontextprotocol.io/posts/2026-07-28/),
+[versioned specification](https://modelcontextprotocol.io/specification/2026-07-28),
+and [transport requirements](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports).
+
 ## Runtime bridge
 
 Both modes run on the process's one `monoio` executor.

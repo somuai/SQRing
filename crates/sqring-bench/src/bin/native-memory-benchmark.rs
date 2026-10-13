@@ -552,6 +552,7 @@ fn shard_config(max_records: usize, hot_tier: bool) -> ShardConfig {
     ShardConfig {
         shard_count: NonZeroUsize::new(1).unwrap(),
         queue_capacity: NonZeroUsize::new(256).unwrap(),
+        capacity_limits: Default::default(),
         memory: MemoryStoreConfig {
             max_records,
             max_cache_entries: SAMPLES + WARMUP + 64,

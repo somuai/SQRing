@@ -65,6 +65,9 @@ struct ResourceSample {
     elapsed_seconds: u64,
     server_rss_kib: u64,
     harness_rss_kib: u64,
+    server_cpu_ticks: u64,
+    harness_cpu_ticks: u64,
+    server_in_flight_requests: Option<u64>,
     server_open_fds: u64,
     harness_open_fds: u64,
     http_completed: u64,
@@ -72,6 +75,8 @@ struct ResourceSample {
     errors: u64,
     http_latency: LatencySummary,
     native_latency: LatencySummary,
+    http_latency_samples_ns: Vec<u64>,
+    native_latency_samples_ns: Vec<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -231,7 +236,7 @@ async fn run_soak(
             Duration::from_secs(duration_seconds).saturating_sub(measured_started.elapsed());
         tokio::time::sleep(remaining.min(Duration::from_secs(SAMPLE_INTERVAL_SECONDS))).await;
         let elapsed = measured_started.elapsed().as_secs().min(duration_seconds);
-        samples.push(resource_sample(server_pid, elapsed, &counters)?);
+        samples.push(resource_sample(&address, server_pid, elapsed, &counters)?);
     }
 
     stop.store(true, Ordering::Release);
@@ -242,7 +247,7 @@ async fn run_soak(
 
     let result = evaluate(&samples, &counters, workers)?;
     Ok(Artifact {
-        schema_version: 1,
+        schema_version: 2,
         commit: command_output("git", &["rev-parse", "HEAD"]),
         hardware: Hardware {
             kernel: command_output("uname", &["-sr"]),
@@ -321,6 +326,7 @@ fn start_native_worker(
 }
 
 fn resource_sample(
+    address: &str,
     server_pid: u32,
     elapsed_seconds: u64,
     counters: &Counters,
@@ -332,13 +338,18 @@ fn resource_sample(
         elapsed_seconds,
         server_rss_kib: rss_kib(server_pid)?,
         harness_rss_kib: rss_kib(process_id)?,
+        server_cpu_ticks: cpu_ticks(server_pid)?,
+        harness_cpu_ticks: cpu_ticks(process_id)?,
+        server_in_flight_requests: in_flight_requests(address),
         server_open_fds: open_fds(server_pid)?,
         harness_open_fds: open_fds(process_id)?,
         http_completed: counters.http_completed.load(Ordering::Acquire),
         native_completed: counters.native_completed.load(Ordering::Acquire),
         errors: counters.errors.load(Ordering::Acquire),
-        http_latency: summarize(http, 60_000_000_000)?,
-        native_latency: summarize(native, 60_000_000_000)?,
+        http_latency: summarize(http.clone(), 60_000_000_000)?,
+        native_latency: summarize(native.clone(), 60_000_000_000)?,
+        http_latency_samples_ns: http,
+        native_latency_samples_ns: native,
     })
 }
 
@@ -486,6 +497,49 @@ fn rss_kib(pid: u32) -> Result<u64, Box<dyn std::error::Error>> {
         .ok_or_else(|| "process status omitted VmRSS".into())
 }
 
+fn cpu_ticks(pid: u32) -> Result<u64, Box<dyn std::error::Error>> {
+    let status = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    parse_cpu_ticks(&status)
+}
+
+fn in_flight_requests(address: &str) -> Option<u64> {
+    let url = format!("http://{address}/metrics");
+    let output = Command::new("curl")
+        .args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "2",
+            &url,
+        ])
+        .output()
+        .ok()?;
+    output.status.success().then_some(())?;
+    let body = String::from_utf8(output.stdout).ok()?;
+    body.lines().find_map(|line| {
+        line.strip_prefix("sqring_in_flight_requests ")?
+            .parse::<u64>()
+            .ok()
+    })
+}
+
+fn parse_cpu_ticks(status: &str) -> Result<u64, Box<dyn std::error::Error>> {
+    // `comm` is parenthesized and may itself contain spaces. After the last
+    // closing parenthesis, field 3 is index 0; utime/stime are fields 14/15.
+    let (_, remaining) = status.rsplit_once(") ").ok_or("malformed process stat")?;
+    let fields = remaining.split_whitespace().collect::<Vec<_>>();
+    let user = fields
+        .get(11)
+        .ok_or("process stat omitted utime")?
+        .parse::<u64>()?;
+    let system = fields
+        .get(12)
+        .ok_or("process stat omitted stime")?
+        .parse::<u64>()?;
+    Ok(user.saturating_add(system))
+}
+
 fn open_fds(pid: u32) -> Result<u64, Box<dyn std::error::Error>> {
     Ok(fs::read_dir(format!("/proc/{pid}/fd"))?.count() as u64)
 }
@@ -535,6 +589,9 @@ mod tests {
                 elapsed_seconds: minute * 60,
                 server_rss_kib: minute * 100,
                 harness_rss_kib: 1,
+                server_cpu_ticks: 1,
+                harness_cpu_ticks: 1,
+                server_in_flight_requests: Some(0),
                 server_open_fds: 1,
                 harness_open_fds: 1,
                 http_completed: 1,
@@ -542,6 +599,8 @@ mod tests {
                 errors: 0,
                 http_latency: summary.clone(),
                 native_latency: summary.clone(),
+                http_latency_samples_ns: vec![1],
+                native_latency_samples_ns: vec![1],
             })
             .collect::<Vec<_>>();
         assert!(
@@ -555,5 +614,11 @@ mod tests {
         assert!(!latency_drift_is_material(500_000, 1_200_000));
         assert!(!latency_drift_is_material(10_000_000, 19_000_000));
         assert!(latency_drift_is_material(1_000_000, 2_100_001));
+    }
+
+    #[test]
+    fn cpu_ticks_parser_handles_spaces_in_process_name() {
+        let stat = "42 (sqring worker) S 0 0 0 0 0 0 0 0 0 0 17 23 0 0";
+        assert_eq!(parse_cpu_ticks(stat).unwrap(), 40);
     }
 }

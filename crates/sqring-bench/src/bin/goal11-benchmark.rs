@@ -10,7 +10,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqring_bench::{summarize, LatencySummary};
 use sqring_memory::{
-    CacheLookup, HotTierConfig, MemoryStore, MemoryStoreConfig, RecordInput, ToolCallCacheKey,
+    CacheLookup, HotTierConfig, MemoryCapacityLimits, MemoryStore, MemoryStoreConfig, RecordInput,
+    ToolCallCacheKey,
 };
 use sqring_persist::PersistentMemory;
 use std::{
@@ -32,6 +33,14 @@ const CONCURRENT_CONNECTIONS: usize = 1_000;
 const CONCURRENT_WARMUP: usize = 10;
 const CONCURRENT_OPS: usize = 100;
 const VECTOR_DIMENSIONS: usize = 128;
+const NATIVE_RECORD_RETENTION_PER_AGENT: usize = 3_000;
+const NATIVE_MAX_CACHE_ENTRIES: usize = 131_072;
+const NATIVE_MAX_TOTAL_RECORDS: usize = 100_000;
+const NATIVE_MAX_TOTAL_BYTES: usize = 1024 * 1024 * 1024;
+const PERSISTENCE_RECORD_RETENTION_PER_AGENT: usize = 256;
+const PERSISTENCE_MAX_CACHE_ENTRIES: usize = 256;
+const PERSISTENCE_MAX_TOTAL_RECORDS: usize = 1_024;
+const PERSISTENCE_MAX_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 
 #[cfg(target_os = "linux")]
 type Driver = monoio::IoUringDriver;
@@ -79,7 +88,48 @@ struct Protocol {
     semantic_vector_dimensions: usize,
     semantic_records_per_agent: usize,
     persistence_records_per_agent: usize,
+    native_fixture_limits: FixtureLimits,
+    persistence_fixture_limits: FixtureLimits,
     counterbalanced_resp_batches: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct FixtureLimits {
+    per_agent_record_retention: usize,
+    max_cache_entries_per_shard: usize,
+    max_agents_per_shard: usize,
+    max_total_records_per_shard: usize,
+    max_total_bytes_per_shard: usize,
+}
+
+fn native_capacity_limits() -> MemoryCapacityLimits {
+    MemoryCapacityLimits {
+        max_agents: AGENTS,
+        max_total_records: NATIVE_MAX_TOTAL_RECORDS,
+        max_total_bytes: NATIVE_MAX_TOTAL_BYTES,
+    }
+}
+
+fn persistence_capacity_limits() -> MemoryCapacityLimits {
+    MemoryCapacityLimits {
+        max_agents: 2,
+        max_total_records: PERSISTENCE_MAX_TOTAL_RECORDS,
+        max_total_bytes: PERSISTENCE_MAX_TOTAL_BYTES,
+    }
+}
+
+fn fixture_limits(
+    retention: usize,
+    cache_entries: usize,
+    limits: MemoryCapacityLimits,
+) -> FixtureLimits {
+    FixtureLimits {
+        per_agent_record_retention: retention,
+        max_cache_entries_per_shard: cache_entries,
+        max_agents_per_shard: limits.max_agents,
+        max_total_records_per_shard: limits.max_total_records,
+        max_total_bytes_per_shard: limits.max_total_bytes,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -184,7 +234,17 @@ async fn run(
             agents: AGENTS,
             semantic_vector_dimensions: VECTOR_DIMENSIONS,
             semantic_records_per_agent: 1_024,
-            persistence_records_per_agent: 256,
+            persistence_records_per_agent: PERSISTENCE_RECORD_RETENTION_PER_AGENT,
+            native_fixture_limits: fixture_limits(
+                NATIVE_RECORD_RETENTION_PER_AGENT,
+                NATIVE_MAX_CACHE_ENTRIES,
+                native_capacity_limits(),
+            ),
+            persistence_fixture_limits: fixture_limits(
+                PERSISTENCE_RECORD_RETENTION_PER_AGENT,
+                PERSISTENCE_MAX_CACHE_ENTRIES,
+                persistence_capacity_limits(),
+            ),
             counterbalanced_resp_batches: true,
         },
         backend: Backend {
@@ -506,8 +566,8 @@ async fn tokio_concurrent(client: &redis::Client) -> MeasuredBatch {
 
 fn native_rows() -> Result<Vec<Row>, Box<dyn std::error::Error>> {
     let config = MemoryStoreConfig {
-        max_records: 4_096,
-        max_cache_entries: 131_072,
+        max_records: NATIVE_RECORD_RETENTION_PER_AGENT,
+        max_cache_entries: NATIVE_MAX_CACHE_ENTRIES,
         max_vector_dimensions: VECTOR_DIMENSIONS,
         max_retrieve_limit: 10,
         hot_tier: Some(HotTierConfig {
@@ -518,7 +578,8 @@ fn native_rows() -> Result<Vec<Row>, Box<dyn std::error::Error>> {
     };
     let mut rows = Vec::new();
 
-    let mut record_store = MemoryStore::new(config.clone())?;
+    let mut record_store =
+        MemoryStore::new_with_capacity_limits(config.clone(), native_capacity_limits())?;
     rows.push(measure_sync(
         "native episodic append without vector",
         "sqring-memory",
@@ -569,7 +630,7 @@ fn native_rows() -> Result<Vec<Row>, Box<dyn std::error::Error>> {
         },
     )?);
 
-    let mut cache_store = MemoryStore::new(config)?;
+    let mut cache_store = MemoryStore::new_with_capacity_limits(config, native_capacity_limits())?;
     rows.push(measure_sync(
         "native tool cache put",
         "sqring-memory hot tier",
@@ -633,14 +694,15 @@ fn native_rows() -> Result<Vec<Row>, Box<dyn std::error::Error>> {
 async fn persistence_rows() -> Result<Vec<Row>, Box<dyn std::error::Error>> {
     let wal_directory = tempfile::tempdir()?;
     let config = MemoryStoreConfig {
-        max_records: 256,
-        max_cache_entries: 256,
+        max_records: PERSISTENCE_RECORD_RETENTION_PER_AGENT,
+        max_cache_entries: PERSISTENCE_MAX_CACHE_ENTRIES,
         max_vector_dimensions: VECTOR_DIMENSIONS,
         max_retrieve_limit: 10,
         hot_tier: None,
     };
-    let mut persistent = PersistentMemory::recover(
+    let mut persistent = PersistentMemory::recover_with_capacity_limits(
         config.clone(),
+        persistence_capacity_limits(),
         wal_directory.path(),
         0,
         OffsetDateTime::now_utc(),
@@ -669,8 +731,9 @@ async fn persistence_rows() -> Result<Vec<Row>, Box<dyn std::error::Error>> {
     let wal_elapsed = nanos(wal_started.elapsed());
 
     let snapshot_directory = tempfile::tempdir()?;
-    let mut persistent = PersistentMemory::recover(
+    let mut persistent = PersistentMemory::recover_with_capacity_limits(
         config,
+        persistence_capacity_limits(),
         snapshot_directory.path(),
         1,
         OffsetDateTime::now_utc(),
@@ -744,7 +807,7 @@ fn measure_sync(
 fn populated_recent_store(
     config: MemoryStoreConfig,
 ) -> Result<MemoryStore, Box<dyn std::error::Error>> {
-    let mut store = MemoryStore::new(config)?;
+    let mut store = MemoryStore::new_with_capacity_limits(config, native_capacity_limits())?;
     for agent_index in 0..AGENTS {
         for record_index in 0..100 {
             store.record(RecordInput::new(
@@ -757,7 +820,7 @@ fn populated_recent_store(
 }
 
 fn populated_semantic_store(config: MemoryStoreConfig) -> Result<SemanticFixture, BoxError> {
-    let mut store = MemoryStore::new(config)?;
+    let mut store = MemoryStore::new_with_capacity_limits(config, native_capacity_limits())?;
     let mut queries = Vec::with_capacity(AGENTS);
     for agent_index in 0..AGENTS {
         for record_index in 0..1_024 {
@@ -863,6 +926,35 @@ fn command_output(program: &str, arguments: &[&str]) -> String {
 #[cfg(test)]
 mod timing_tests {
     use super::*;
+
+    #[test]
+    fn native_fixture_rolls_over_before_reaching_shard_record_capacity() {
+        assert_eq!(AGENTS * NATIVE_RECORD_RETENTION_PER_AGENT, 96_000);
+        assert!(AGENTS * NATIVE_RECORD_RETENTION_PER_AGENT < NATIVE_MAX_TOTAL_RECORDS);
+        assert!(NORMAL_WARMUP + NORMAL_SAMPLES > NATIVE_MAX_TOTAL_RECORDS);
+
+        let mut store = MemoryStore::new_with_capacity_limits(
+            MemoryStoreConfig {
+                max_records: 2,
+                max_cache_entries: 1,
+                max_vector_dimensions: 1,
+                max_retrieve_limit: 2,
+                hot_tier: None,
+            },
+            MemoryCapacityLimits {
+                max_agents: 4,
+                max_total_records: 9,
+                max_total_bytes: 1024 * 1024,
+            },
+        )
+        .unwrap();
+        for index in 0..100 {
+            store
+                .record(RecordInput::new(format!("agent-{}", index % 4), "payload"))
+                .unwrap();
+        }
+        assert_eq!(store.record_count(), 8);
+    }
 
     #[test]
     fn fixed_conditions_cover_equal_inputs_and_sample_counts() {

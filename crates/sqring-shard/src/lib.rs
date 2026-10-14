@@ -1588,6 +1588,24 @@ mod tests {
     }
 
     #[test]
+    fn explicit_topologies_partition_the_same_process_caps_deterministically() {
+        let total = MemoryCapacityLimits {
+            max_agents: 11,
+            max_total_records: 1_000,
+            max_total_bytes: 1_001,
+        };
+        assert_eq!(partition_capacity_limits(total, 0, 1), total);
+
+        let expected = [(3, 250, 251), (3, 250, 250), (3, 250, 250), (2, 250, 250)];
+        for (index, (agents, records, bytes)) in expected.into_iter().enumerate() {
+            let quota = partition_capacity_limits(total, index, 4);
+            assert_eq!(quota.max_agents, agents, "shard {index}");
+            assert_eq!(quota.max_total_records, records, "shard {index}");
+            assert_eq!(quota.max_total_bytes, bytes, "shard {index}");
+        }
+    }
+
+    #[test]
     #[ignore = "same-shard queue-delay diagnostic; run explicitly in release mode"]
     fn same_shard_read_delay_during_persistent_write() {
         for size in [1_000, 5_000] {

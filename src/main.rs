@@ -73,6 +73,10 @@ struct GatewayOptions {
     cache_agent_id: String,
     cache_policies: HashMap<String, CachePolicy>,
     persistence_directory: Option<PathBuf>,
+    shard_count: Option<NonZeroUsize>,
+    max_agents: Option<usize>,
+    max_total_records: Option<usize>,
+    max_total_bytes: Option<usize>,
 }
 
 enum RunMode {
@@ -327,11 +331,23 @@ async fn run_gateway_stdio(options: GatewayOptions) -> Result<(), String> {
             time_to_live: Duration::from_secs(300),
         }),
     };
-    let shard_config = ShardConfig::for_available_cores(
+    let mut shard_config = ShardConfig::for_available_cores(
         NonZeroUsize::new(1_024).expect("the queue capacity is nonzero"),
         memory_config,
     )
     .map_err(|error| error.to_string())?;
+    if let Some(count) = options.shard_count {
+        shard_config.shard_count = count;
+    }
+    if let Some(limit) = options.max_agents {
+        shard_config.capacity_limits.max_agents = limit;
+    }
+    if let Some(limit) = options.max_total_records {
+        shard_config.capacity_limits.max_total_records = limit;
+    }
+    if let Some(limit) = options.max_total_bytes {
+        shard_config.capacity_limits.max_total_bytes = limit;
+    }
     let persistence_enabled = options.persistence_directory.is_some();
     let memory = match options.persistence_directory {
         Some(directory) => ShardedMemory::new_persistent(shard_config, directory),
@@ -464,6 +480,10 @@ fn parse_gateway_options(args: Vec<String>) -> Result<GatewayOptions, String> {
     let mut cache_agent_id = "sqring-gateway".to_string();
     let mut cache_policies = HashMap::new();
     let mut persistence_directory = None;
+    let mut shard_count = None;
+    let mut max_agents = None;
+    let mut max_total_records = None;
+    let mut max_total_bytes = None;
 
     while let Some(argument) = args.next() {
         match argument.as_str() {
@@ -500,6 +520,32 @@ fn parse_gateway_options(args: Vec<String>) -> Result<GatewayOptions, String> {
                 cache_agent_id = args
                     .next()
                     .ok_or_else(|| "--gateway-agent-id requires ID".to_string())?;
+            }
+            "--gateway-shards" => {
+                let value = args.next().ok_or("--gateway-shards requires COUNT")?;
+                shard_count = Some(
+                    NonZeroUsize::new(
+                        value
+                            .parse::<usize>()
+                            .map_err(|_| "--gateway-shards requires a positive integer")?,
+                    )
+                    .ok_or("--gateway-shards requires a positive integer")?,
+                );
+            }
+            "--gateway-max-agents" | "--gateway-max-records" | "--gateway-max-bytes" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| format!("{argument} requires COUNT"))?;
+                let limit = value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("{argument} requires a positive integer"))?;
+                match argument.as_str() {
+                    "--gateway-max-agents" => max_agents = Some(limit),
+                    "--gateway-max-records" => max_total_records = Some(limit),
+                    _ => max_total_bytes = Some(limit),
+                }
             }
             "--gateway-cache-tool" => {
                 let policy = args
@@ -555,6 +601,10 @@ fn parse_gateway_options(args: Vec<String>) -> Result<GatewayOptions, String> {
         cache_agent_id,
         cache_policies,
         persistence_directory,
+        shard_count,
+        max_agents,
+        max_total_records,
+        max_total_bytes,
     })
 }
 
@@ -706,6 +756,14 @@ mod tests {
             "echo=5000".into(),
             "--native-memory-dir".into(),
             "/tmp/sqring-native".into(),
+            "--gateway-shards".into(),
+            "4".into(),
+            "--gateway-max-agents".into(),
+            "11".into(),
+            "--gateway-max-records".into(),
+            "1000".into(),
+            "--gateway-max-bytes".into(),
+            "1001".into(),
         ])
         .unwrap();
         assert!(matches!(
@@ -716,6 +774,29 @@ mod tests {
                     && options.cache_policies.len() == 1
                     && options.persistence_directory.as_deref()
                         == Some(std::path::Path::new("/tmp/sqring-native"))
+                    && options.shard_count == std::num::NonZeroUsize::new(4)
+                    && options.max_agents == Some(11)
+                    && options.max_total_records == Some(1000)
+                    && options.max_total_bytes == Some(1001)
         ));
+    }
+
+    #[test]
+    fn gateway_rejects_zero_or_invalid_topology_limits() {
+        for (option, value) in [
+            ("--gateway-shards", "0"),
+            ("--gateway-shards", "abc"),
+            ("--gateway-max-agents", "0"),
+            ("--gateway-max-records", "abc"),
+            ("--gateway-max-bytes", "0"),
+        ] {
+            let parsed = parse_run_mode(vec![
+                "--gateway-upstream-stdio".into(),
+                "node".into(),
+                option.into(),
+                value.into(),
+            ]);
+            assert!(parsed.is_err(), "{option}={value} must fail");
+        }
     }
 }

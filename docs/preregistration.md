@@ -151,3 +151,40 @@ unstable; registered buffers, SQPOLL and zero-copy did not justify defaults.
   measurements have run under this protocol before its commit.
 - 2026-10-14: added explicit process/per-shard cap provenance and rejection or
   eviction kill criteria for retrieval and scenario harnesses before execution.
+- 2026-10-14: clarified shard-topology provenance before new W2/W3 or scenario
+  measurements. Every SQRing demo and measured run must set `shard_count`
+  explicitly in the deployment config, alongside the process record, agent,
+  and accounted-byte caps. Record the effective per-shard quotas, including
+  quotient/remainder differences, in each raw artifact. A run with an omitted
+  shard count, an unrecorded quota, a capacity rejection, or a retention
+  eviction is invalid. The server's omitted-value default is currently one;
+  the available-core library constructor is not a reproducible measurement
+  setting. This amendment changes no earlier measured condition or threshold.
+- 2026-10-14: T9 diagnostic conditions declared before any dedicated-host
+  execution. Repeat the unchanged W2 protocol and existing Goal 11 Redis
+  comparison twice on one dedicated Ubuntu 24.04 host; compute sample CV and
+  signed run-to-run difference for p50/p99/p99.9 and throughput where present.
+  Investigate CV above 5%; do not name a stable winner. Then run a separate
+  closed-loop, depth-one RESP2 SET diagnostic at 1/16/64/256 connections with
+  at least 300,000 measured calls per driver/point, 100 warmups per connection,
+  a 128-byte value, bounded 1,024-key set, balanced driver order, and input
+  construction inside both timed regions. This is not an open-loop or batched
+  condition. Run `strace -c` and `perf stat` on separate 10,000-call,
+  one-driver profiler passes, and a separate gateway flamegraph pass; never
+  substitute profiled timings for the uninstrumented rows. Sweep HNSW at
+  10,000 Goal 10 deterministic 1,536-d records and 20 fixed queries with
+  predeclared (M, expansion_add, expansion_search) tuples (16,256,512),
+  (16,512,1024), and (32,512,1024). No production parameter changes or
+  adaptive tuning. Raw manifests include provider, plan, dedicated/shared
+  status, vCPUs, kernel, architecture, pinned cores, and source/protocol SHA.
+- 2026-10-14: T9 is an exploratory diagnosis, not a change to any
+  pre-registered hypothesis, workload, threshold, or pass/fail rule. T9
+  results may motivate fixes, but every such fix must be re-measured under
+  the original registered conditions before a claim changes. In addition
+  to the unchanged synthetic HNSW diagnostic above, run the same fixed
+  parameter tuples on 10,000 distinct vectors from the external Goal 12 v3
+  embedding cache, with 20 disjoint cache vectors as queries and recall@10
+  against exact cosine search. Record cache and manifest SHA-256s, model,
+  dimensions, selection rule, M, efConstruction, and efSearch for every row.
+  This is a separate geometric diagnostic, not a W3 retrieval-quality result;
+  keep the cache and dataset-derived vectors outside Git.

@@ -15,6 +15,24 @@ use std::{
 
 const CONFIG_VERSION: u16 = 1;
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+type Mallinfo2Fn = unsafe extern "C" fn() -> libc::mallinfo2;
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn mallinfo2_fn() -> Option<Mallinfo2Fn> {
+    static SYMBOL: std::sync::OnceLock<Option<Mallinfo2Fn>> = std::sync::OnceLock::new();
+    *SYMBOL.get_or_init(|| {
+        // Resolve at runtime: a direct link would make startup fail on glibc < 2.33.
+        let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"mallinfo2".as_ptr()) };
+        if symbol.is_null() {
+            None
+        } else {
+            // SAFETY: glibc's mallinfo2 has this C ABI and return type.
+            Some(unsafe { std::mem::transmute::<*mut libc::c_void, Mallinfo2Fn>(symbol) })
+        }
+    })
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DeploymentConfig {
@@ -504,6 +522,8 @@ pub struct AppMetrics {
     pub allocator_in_use_bytes: IntGauge,
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     pub allocator_reserved_bytes: IntGauge,
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    allocator_available: bool,
     pub shard_processed: IntGaugeVec,
     pub shard_generation: IntGaugeVec,
     pub shard_restarts: IntGaugeVec,
@@ -515,6 +535,19 @@ pub struct AppMetrics {
 
 impl AppMetrics {
     pub fn new() -> Result<Self, prometheus::Error> {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            Self::new_with_allocator_support(mallinfo2_fn().is_some())
+        }
+        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+        {
+            Self::new_with_allocator_support()
+        }
+    }
+
+    fn new_with_allocator_support(
+        #[cfg(all(target_os = "linux", target_env = "gnu"))] allocator_available: bool,
+    ) -> Result<Self, prometheus::Error> {
         let registry = Registry::new();
         let connections = IntGauge::new("sqring_connections", "Live accepted connections")?;
         let in_flight = IntGauge::new("sqring_in_flight_requests", "Requests in dispatch")?;
@@ -608,9 +641,10 @@ impl AppMetrics {
         registry.register(Box::new(shard_ready.clone()))?;
         registry.register(Box::new(shard_queue_depth.clone()))?;
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        registry.register(Box::new(allocator_in_use_bytes.clone()))?;
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        registry.register(Box::new(allocator_reserved_bytes.clone()))?;
+        if allocator_available {
+            registry.register(Box::new(allocator_in_use_bytes.clone()))?;
+            registry.register(Box::new(allocator_reserved_bytes.clone()))?;
+        }
         registry.register(Box::new(shard_processed.clone()))?;
         registry.register(Box::new(shard_generation.clone()))?;
         registry.register(Box::new(shard_restarts.clone()))?;
@@ -633,6 +667,8 @@ impl AppMetrics {
             allocator_in_use_bytes,
             #[cfg(all(target_os = "linux", target_env = "gnu"))]
             allocator_reserved_bytes,
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            allocator_available,
             shard_processed,
             shard_generation,
             shard_restarts,
@@ -645,10 +681,10 @@ impl AppMetrics {
 
     pub fn encode(&self) -> Result<String, prometheus::Error> {
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        {
-            // SAFETY: mallinfo2 returns process allocator counters without
-            // caller-owned pointers or ownership transfer.
-            let info = unsafe { libc::mallinfo2() };
+        if self.allocator_available {
+            let measure = mallinfo2_fn().expect("registered allocator symbol remains available");
+            // SAFETY: glibc returns process allocator counters by value.
+            let info = unsafe { measure() };
             self.allocator_in_use_bytes
                 .set(info.uordblks.min(i64::MAX as usize) as i64);
             self.allocator_reserved_bytes.set(
@@ -1078,11 +1114,32 @@ mod tests {
             assert!(body.contains(name), "missing metric family {name}");
         }
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if mallinfo2_fn().is_some() {
+            for name in [
+                "sqring_allocator_in_use_bytes",
+                "sqring_allocator_reserved_bytes",
+            ] {
+                assert!(body.contains(name), "missing metric family {name}");
+            }
+        }
+        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
         for name in [
             "sqring_allocator_in_use_bytes",
             "sqring_allocator_reserved_bytes",
         ] {
-            assert!(body.contains(name), "missing metric family {name}");
+            assert!(
+                !body.contains(name),
+                "unsupported metric must be absent: {name}"
+            );
         }
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn missing_mallinfo2_does_not_emit_zero_valued_gauges() {
+        let metrics = AppMetrics::new_with_allocator_support(false).unwrap();
+        let body = metrics.encode().unwrap();
+        assert!(!body.contains("sqring_allocator_in_use_bytes"));
+        assert!(!body.contains("sqring_allocator_reserved_bytes"));
     }
 }

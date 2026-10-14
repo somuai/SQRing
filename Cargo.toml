@@ -48,6 +48,9 @@ sqring-memory = { path = "crates/sqring-memory" }
 sqring-shard = { path = "crates/sqring-shard" }
 sqring-persist = { path = "crates/sqring-persist" }
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 proptest = "1.7"
 futures-lite = "2.6"

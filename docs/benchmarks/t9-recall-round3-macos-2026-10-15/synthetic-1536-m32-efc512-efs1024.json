@@ -1,0 +1,40 @@
+{
+  "bootstrap": {
+    "interval": "empirical 2.5% and 97.5% percentile; descriptive, not a population guarantee",
+    "replicates": 10000,
+    "seed": 10475243760341437697,
+    "unit": "query"
+  },
+  "candidate_count": 512,
+  "condition": "Goal 10 deterministic synthetic vectors; 300 disjoint synthetic queries",
+  "dimensions": 1536,
+  "evidence_scope": "exploratory macOS recall, index build time and index memory only; no query latency or QPS",
+  "index_memory_scope": "USearch API memory estimate includes reserved capacity; not comparative process RSS",
+  "k": 10,
+  "metric": "cosine",
+  "platform_os": "macos",
+  "queries": 300,
+  "records": 10000,
+  "rows": [
+    {
+      "ef_construction": 512,
+      "ef_search": 1024,
+      "index_build_ns": 65339273875,
+      "index_memory_bytes": 134299968,
+      "m": 32,
+      "matched_of_3000": 2999,
+      "query_bootstrap_ci95": [
+        0.999,
+        1.0
+      ],
+      "recall_at_10": 0.9996666666666667,
+      "rss_after_bytes": 184549376,
+      "rss_before_bytes": 117751808,
+      "rss_delta_bytes": 66797568
+    }
+  ],
+  "rss_scope": "fresh process per setting, measured after input and oracle load, before/after build; not peak or exclusive index memory",
+  "scalar_kind": "f32",
+  "schema_version": 4,
+  "selection": null
+}

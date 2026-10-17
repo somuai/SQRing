@@ -1,0 +1,75 @@
+{
+  "bootstrap": {
+    "interval": "empirical 2.5% and 97.5% percentile; descriptive, not a population guarantee",
+    "replicates": 10000,
+    "seed": 10475243760341437697,
+    "unit": "query"
+  },
+  "candidate_count": 512,
+  "condition": "Goal 10 deterministic synthetic vectors; 300 disjoint synthetic queries",
+  "dimensions": 1536,
+  "evidence_scope": "exploratory macOS recall, index build time and index memory only; no query latency or QPS",
+  "index_memory_scope": "usearch-reported index allocation, not whole-process RSS",
+  "k": 10,
+  "metric": "cosine",
+  "platform_os": "macos",
+  "queries": 300,
+  "records": 10000,
+  "rows": [
+    {
+      "ef_construction": 256,
+      "ef_search": 512,
+      "index_build_ns": 45961086958,
+      "index_memory_bytes": 134299968,
+      "m": 16,
+      "matched_of_3000": 2626,
+      "query_bootstrap_ci95": [
+        0.8623333333333333,
+        0.8876666666666667
+      ],
+      "recall_at_10": 0.8753333333333333
+    },
+    {
+      "ef_construction": 512,
+      "ef_search": 1024,
+      "index_build_ns": 55610452666,
+      "index_memory_bytes": 134299968,
+      "m": 16,
+      "matched_of_3000": 2945,
+      "query_bootstrap_ci95": [
+        0.977,
+        0.9863333333333333
+      ],
+      "recall_at_10": 0.9816666666666667
+    },
+    {
+      "ef_construction": 256,
+      "ef_search": 512,
+      "index_build_ns": 63276278334,
+      "index_memory_bytes": 134299968,
+      "m": 32,
+      "matched_of_3000": 2960,
+      "query_bootstrap_ci95": [
+        0.9826666666666667,
+        0.9906666666666667
+      ],
+      "recall_at_10": 0.9866666666666667
+    },
+    {
+      "ef_construction": 512,
+      "ef_search": 1024,
+      "index_build_ns": 67828304500,
+      "index_memory_bytes": 134299968,
+      "m": 32,
+      "matched_of_3000": 2999,
+      "query_bootstrap_ci95": [
+        0.999,
+        1.0
+      ],
+      "recall_at_10": 0.9996666666666667
+    }
+  ],
+  "scalar_kind": "f32",
+  "schema_version": 3,
+  "selection": null
+}

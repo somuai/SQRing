@@ -1,0 +1,95 @@
+{
+  "bootstrap": {
+    "interval": "empirical 2.5% and 97.5% percentile; descriptive, not a population guarantee",
+    "replicates": 10000,
+    "seed": 10475243760341437697,
+    "unit": "query"
+  },
+  "candidate_count": 512,
+  "condition": "Goal 12 v3 cached memory vectors vs distinct LongMemEval question embeddings",
+  "dimensions": 1024,
+  "evidence_scope": "exploratory macOS recall, index build time and index memory only; no query latency or QPS",
+  "index_memory_scope": "usearch-reported index allocation, not whole-process RSS",
+  "k": 10,
+  "metric": "cosine",
+  "platform_os": "macos",
+  "queries": 300,
+  "records": 10000,
+  "rows": [
+    {
+      "ef_construction": 256,
+      "ef_search": 512,
+      "index_build_ns": 11540513375,
+      "index_memory_bytes": 67191104,
+      "m": 16,
+      "matched_of_3000": 2992,
+      "query_bootstrap_ci95": [
+        0.995,
+        0.999
+      ],
+      "recall_at_10": 0.9973333333333333
+    },
+    {
+      "ef_construction": 512,
+      "ef_search": 1024,
+      "index_build_ns": 18897068500,
+      "index_memory_bytes": 67191104,
+      "m": 16,
+      "matched_of_3000": 3000,
+      "query_bootstrap_ci95": [
+        1.0,
+        1.0
+      ],
+      "recall_at_10": 1.0
+    },
+    {
+      "ef_construction": 256,
+      "ef_search": 512,
+      "index_build_ns": 11245420167,
+      "index_memory_bytes": 67191104,
+      "m": 32,
+      "matched_of_3000": 2994,
+      "query_bootstrap_ci95": [
+        0.996,
+        0.9996666666666667
+      ],
+      "recall_at_10": 0.998
+    },
+    {
+      "ef_construction": 512,
+      "ef_search": 1024,
+      "index_build_ns": 19791014667,
+      "index_memory_bytes": 67191104,
+      "m": 32,
+      "matched_of_3000": 3000,
+      "query_bootstrap_ci95": [
+        1.0,
+        1.0
+      ],
+      "recall_at_10": 1.0
+    }
+  ],
+  "scalar_kind": "f32",
+  "schema_version": 3,
+  "selection": {
+    "condition": "LongMemEval questions vs disjoint Goal 12 v3 cached memory vectors",
+    "data_handling": "index.jsonl and queries.jsonl contain dataset-derived vectors; keep outside Git",
+    "distinct_longmemeval_question_ids_available": 500,
+    "embedding_model": "Qwen3-Embedding-0.6B-Q8_0.gguf",
+    "index_count": 10000,
+    "query_count": 300,
+    "question_embedding_format": "Instruct: <manifest.embedding_task>\\nQuery: <checkpoint.question>",
+    "schema_version": 1,
+    "selected_file_sha256": {
+      "index": "d6d26a46e6b40be645f93a3e47e5a239bef640dbef526bf4533a1834c2afb350",
+      "queries": "5fec4230b0d0860e7715f0453bf06e7e77238f2f7b55137e245a406b62f959b1"
+    },
+    "selection": "first 10000 distinct non-question cache hashes in file order; first 300 distinct cached LongMemEval question hashes by question ID",
+    "source_sha256": {
+      "embedding_cache": "aea8f243054349d7f0dc993b128b3784742359d180131c8277292fa67139666d",
+      "retrieval_checkpoint": "ef1f4c33a3a76e4096fd043059a06d39619517b53685c9c38d5b973185b679f7",
+      "run_manifest": "83d3823db553f82ae8df915c6efd934ba26aa6b4fc2a9611befb873a0edf84d5"
+    },
+    "vector_dimensions": 1024
+  }
+}

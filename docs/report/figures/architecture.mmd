@@ -1,0 +1,9 @@
+flowchart LR
+    Codex[Codex CLI] -->|MCP stdio| Gateway[SQRing gateway]
+    Other[Other MCP client] -->|MCP stdio| Gateway
+    Gateway -->|pass-through tools; opt-in cache; integrity check| Upstream[Upstream MCP server]
+    Gateway -->|native memory tools| Shards[Thread-per-core shards]
+    Shards --> Memory[Episodic memory and ANN]
+    Shards --> WAL[WAL and snapshots]
+    Gateway --> Audit[Structured audit log]
+    Gateway --> RESP[RESP2 to Redis or Dragonfly for plain KV]

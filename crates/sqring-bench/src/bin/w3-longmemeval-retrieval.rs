@@ -24,6 +24,9 @@ const MAX_BYTES: usize = 1024 * 1024 * 1024;
 const BOOTSTRAP_SAMPLES: usize = 10_000;
 const BOOTSTRAP_SEED: u64 = 20_261_014;
 
+type EmbeddingVectors = HashMap<String, Vec<f32>>;
+type VectorCacheLoad = Result<(EmbeddingVectors, String), Box<dyn Error>>;
+
 #[derive(Deserialize)]
 struct CacheRow {
     content_sha256: String,
@@ -94,10 +97,7 @@ fn require_committed_evaluator() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn load_needed_vectors(
-    path: &Path,
-    needed: &HashSet<String>,
-) -> Result<(HashMap<String, Vec<f32>>, String), Box<dyn Error>> {
+fn load_needed_vectors(path: &Path, needed: &HashSet<String>) -> VectorCacheLoad {
     let mut vectors = HashMap::with_capacity(needed.len());
     let mut hash = Sha256::new();
     let mut reader = BufReader::new(File::open(path)?);
@@ -253,7 +253,7 @@ fn score(ranking: &[String], relevant: &BTreeSet<String>, k: usize) -> Metrics {
 
 fn evaluate_case(
     case: &EvaluationCase,
-    vectors: &HashMap<String, Vec<f32>>,
+    vectors: &EmbeddingVectors,
 ) -> Result<CaseRow, Box<dyn Error>> {
     let mut store = MemoryStore::new_with_capacity_limits(
         MemoryStoreConfig {

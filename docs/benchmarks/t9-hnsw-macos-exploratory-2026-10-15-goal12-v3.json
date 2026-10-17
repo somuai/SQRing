@@ -1,0 +1,43 @@
+{
+  "candidate_count": 512,
+  "condition": "Goal 12 v3 cache: first 10,020 distinct rows in file order; first 10,000 indexed, next 20 disjoint queries; exact cosine oracle",
+  "dimensions": 1024,
+  "evidence_scope": "exploratory recall only; no latency or QPS",
+  "k": 10,
+  "metric": "cosine",
+  "parameter_scope": "bench-only fixed variants; production defaults unchanged",
+  "platform_os": "macos",
+  "queries": 20,
+  "records": 10000,
+  "rows": [
+    {
+      "ef_construction": 256,
+      "ef_search": 512,
+      "index_memory_bytes": 67191104,
+      "m": 16,
+      "matched_of_200": 200,
+      "reaches_0_95": true,
+      "recall_at_10": 1.0
+    },
+    {
+      "ef_construction": 512,
+      "ef_search": 1024,
+      "index_memory_bytes": 67191104,
+      "m": 16,
+      "matched_of_200": 200,
+      "reaches_0_95": true,
+      "recall_at_10": 1.0
+    },
+    {
+      "ef_construction": 512,
+      "ef_search": 1024,
+      "index_memory_bytes": 67191104,
+      "m": 32,
+      "matched_of_200": 200,
+      "reaches_0_95": true,
+      "recall_at_10": 1.0
+    }
+  ],
+  "scalar_kind": "f32",
+  "schema_version": 2
+}

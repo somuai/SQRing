@@ -4,6 +4,14 @@ version = "0.1.0"
 edition = "2021"
 description = "An MCP server using monoio (io_uring) for high-performance Redis state storage for AI agents"
 
+[[bin]]
+name = "iouring-mcp-redis"
+path = "src/main.rs"
+
+[[bin]]
+name = "sqring"
+path = "src/bin/sqring.rs"
+
 [workspace]
 members = [
     ".",

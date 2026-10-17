@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SQRing MCP before/after — scripted local smoke</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #0d1521; color: #e9f0f7; }
+    body { max-width: 1180px; margin: auto; padding: 28px; }
+    h1 { font-size: clamp(1.7rem, 3vw, 2.7rem); margin: 0 0 8px; }
+    h2 { font-size: 1.2rem; margin-top: 0; }
+    p { color: #bccbd9; }
+    .subtitle { margin: 0 0 24px; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .panel { border: 1px solid #35506a; border-radius: 12px; padding: 18px; background: #142236; }
+    .panel.after { border-color: #3eaf8c; }
+    .item { padding: 12px 0; border-top: 1px solid #35506a; }
+    .item:first-of-type { border: 0; }
+    .label { font-size: .8rem; color: #9db4c9; text-transform: uppercase; letter-spacing: .06em; }
+    .value { font-size: 1.08rem; font-weight: 650; }
+    .caveat { margin-top: 18px; padding: 12px 16px; background: #223042; border-left: 4px solid #e4b362; }
+    a { color: #8ed4ff; }
+    @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } body { padding: 16px; } }
+  </style>
+</head>
+<body>
+  <h1>Same MCP tasks, direct and through SQRing</h1>
+  <p class="subtitle">Local scripted MCP client · Everything upstream · macOS · <span id="state">Loading source data…</span></p>
+  <main class="grid" aria-label="Before and after comparison">
+    <section class="panel" aria-labelledby="before-title"><h2 id="before-title">Before: direct upstream</h2><div id="before"></div></section>
+    <section class="panel after" aria-labelledby="after-title"><h2 id="after-title">After: SQRing gateway</h2><div id="after"></div></section>
+  </main>
+  <p class="caveat">These are single scripted local observations, not a statistical benchmark or live-agent speedup. The direct server does not expose SQRing memory tools. Codex token usage was not measured. The gateway sees MCP calls, not Codex built-in tools or model calls.</p>
+  <p>Source: <a href="scripted-scenarios-2026-10-15.json">raw scenario summary</a>. Re-run with <code>python3.13 demo/run_scripted_scenarios.py …</code>.</p>
+  <script>
+    const line = (label, value) => `<div class="item"><div class="label">${label}</div><div class="value">${value}</div></div>`;
+    const millis = ns => `${(ns / 1e6).toFixed(3)} ms`;
+    fetch('scripted-scenarios-2026-10-15.json').then(response => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.json();
+    }).then(data => {
+      const scenarios = Object.fromEntries(data.scenarios.map(row => [row.scenario, row]));
+      const memory = scenarios.S1_cross_session_memory;
+      const cache = scenarios.S3_opt_in_cache;
+      const description = scenarios.S4_description_rug_pull;
+      const annotations = scenarios.S4_annotations_rug_pull;
+      if (![memory, cache, description, annotations].every(Boolean)) throw new Error('missing scenario');
+      document.getElementById('before').innerHTML = [
+        line('Cross-session fact', 'Memory tool unavailable'),
+        line('Repeated cacheable call', `${millis(cache.before.call_ns[0])} / ${millis(cache.before.call_ns[1])}`),
+        line('Upstream calls for that pair', String(cache.before.upstream_calls)),
+        line('Description change', description.before.mutable_second ? 'Changed tool still listed' : 'Not listed'),
+        line('Annotation change', annotations.before.mutable_second ? 'Changed tool still listed' : 'Not listed')
+      ].join('');
+      document.getElementById('after').innerHTML = [
+        line('Cross-session fact', memory.after.recalled_after_restart ? 'Recalled after restart' : 'Not recalled'),
+        line('Repeated opt-in cached call', `${millis(cache.after.call_ns[0])} / ${millis(cache.after.call_ns[1])}`),
+        line('Upstream calls / cache hits', `${cache.after.upstream_calls} / ${cache.after.cache_hits}`),
+        line('Description change', !description.after.mutable_second && description.after.stable_second ? 'Changed tool blocked; stable tool listed' : 'Check failed'),
+        line('Annotation change', !annotations.after.mutable_second && annotations.after.stable_second ? 'Changed tool blocked; stable tool listed' : 'Check failed')
+      ].join('');
+      document.getElementById('state').textContent = 'Source loaded';
+    }).catch(error => {
+      document.getElementById('state').textContent = `Data unavailable: ${error.message}`;
+    });
+  </script>
+</body>
+</html>

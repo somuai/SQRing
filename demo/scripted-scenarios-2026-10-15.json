@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "scope": "scripted MCP-level local smoke; not live Codex",
+  "models": "none",
+  "platform": "darwin",
+  "codex_tokens": "not measured",
+  "scenarios": [
+    {
+      "scenario": "S1_cross_session_memory",
+      "client": "scripted MCP client",
+      "before": {
+        "memory_tool_available": false,
+        "tool_calls": 0,
+        "upstream_calls": 0
+      },
+      "after": {
+        "memory_tool_available": true,
+        "tool_calls": 2,
+        "upstream_calls": 0,
+        "recalled_after_restart": true,
+        "record_id": 1,
+        "record_call_ns": 2421958,
+        "recall_call_ns": 4952292
+      },
+      "tokens": "not measured"
+    },
+    {
+      "scenario": "S2_shared_memory",
+      "client": "two scripted MCP clients",
+      "codex_client": "scripted; not Codex CLI",
+      "opencode_client": "scripted; not OpenCode",
+      "before": {
+        "shared_memory_available": false,
+        "tool_calls": 0
+      },
+      "after": {
+        "shared_memory_available": true,
+        "tool_calls": 2,
+        "shared_agent_id": "demo-shared-project",
+        "record_id": 1,
+        "recalled_by_second_client": true
+      },
+      "tokens": "not measured"
+    },
+    {
+      "scenario": "S3_opt_in_cache",
+      "client": "scripted MCP client",
+      "before": {
+        "tool_calls": 2,
+        "call_ns": [
+          203563167,
+          203658125
+        ],
+        "result_equal": true,
+        "upstream_calls": 2
+      },
+      "after": {
+        "tool_calls": 2,
+        "call_ns": [
+          204847042,
+          548667
+        ],
+        "result_equal": true,
+        "upstream_calls": 1,
+        "cache_hits": 1
+      },
+      "tokens": "not measured"
+    },
+    {
+      "scenario": "S4_description_rug_pull",
+      "client": "scripted MCP client",
+      "before": {
+        "mutable_first": true,
+        "mutable_second": true,
+        "stable_second": true,
+        "tool_calls": 0,
+        "upstream_calls": 0
+      },
+      "after": {
+        "mutable_first": true,
+        "mutable_second": false,
+        "stable_second": true,
+        "tool_calls": 0,
+        "upstream_calls": 0
+      },
+      "tokens": "not measured"
+    },
+    {
+      "scenario": "S4_annotations_rug_pull",
+      "client": "scripted MCP client",
+      "before": {
+        "mutable_first": true,
+        "mutable_second": true,
+        "stable_second": true,
+        "tool_calls": 0,
+        "upstream_calls": 0
+      },
+      "after": {
+        "mutable_first": true,
+        "mutable_second": false,
+        "stable_second": true,
+        "tool_calls": 0,
+        "upstream_calls": 0
+      },
+      "tokens": "not measured"
+    }
+  ]
+}

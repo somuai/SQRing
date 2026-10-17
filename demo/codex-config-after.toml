@@ -15,5 +15,6 @@ args = [
   "--native-memory-dir",
   "/tmp/sqring-demo-native-state",
 ]
+default_tools_approval_mode = "approve"
 startup_timeout_sec = 10
 tool_timeout_sec = 30

@@ -1,5 +1,6 @@
 mod bench;
 mod http;
+mod init;
 mod mcp;
 mod native_memory;
 mod production;
@@ -83,6 +84,7 @@ enum RunMode {
     Standalone(TransportMode),
     Gateway(GatewayOptions),
     Configured(production::DeploymentConfig),
+    Init(String),
 }
 
 #[monoio::main(timer_enabled = true)]
@@ -91,11 +93,12 @@ async fn main() {
         Ok(mode) => mode,
         Err(error) => {
             eprintln!("{error}");
-            return;
+            std::process::exit(2);
         }
     };
 
     match mode {
+        RunMode::Init(snippet) => print!("{snippet}"),
         RunMode::Standalone(TransportMode::Stdio) => run_stdio().await,
         RunMode::Standalone(TransportMode::Http { listen_addr }) => {
             if let Err(error) = http::serve(&listen_addr).await {
@@ -454,6 +457,13 @@ async fn run_gateway_stdio(options: GatewayOptions) -> Result<(), String> {
 
 fn parse_run_mode(args: impl IntoIterator<Item = String>) -> Result<RunMode, String> {
     let args = args.into_iter().collect::<Vec<_>>();
+    if args.first().is_some_and(|argument| argument == "init") {
+        return init::render(
+            &args[1..],
+            &std::env::current_exe().map_err(|e| e.to_string())?,
+        )
+        .map(RunMode::Init);
+    }
     if args.first().is_some_and(|argument| argument == "--config") {
         if args.len() != 2 {
             return Err("--config requires exactly one JSON path".into());

@@ -1,5 +1,34 @@
 # Side-by-side SQRing gateway demo
 
+## Current scripted evidence and offline dashboard (2026-10-15)
+
+The reproducible S1/S3/S4 smoke uses the generated Codex config as the
+gateway command, then sends MCP JSON-RPC directly. It is **not** a live Codex
+agent run. From a checkout with the pinned Everything fixture installed:
+
+```bash
+cargo build --locked --bin iouring-mcp-redis
+python3.13 demo/run_scripted_scenarios.py \
+  --binary target/debug/iouring-mcp-redis --node /usr/local/bin/node \
+  --output demo/scripted-scenarios-2026-10-15.json
+python3.13 -m http.server 4173 --bind 127.0.0.1 --directory demo
+```
+
+Open `http://127.0.0.1:4173/dashboard.html`. This uses only the local JSON
+file and no external network requests. The [scripted result](scripted-scenarios-2026-10-15.json)
+shows direct vs gateway tool availability and call counts, opt-in cache audit
+status, and description/annotation changes blocked while the stable tool
+remains visible. Timings are single local observations, not the W2 benchmark.
+The real Codex memory-across-sessions smoke is separately recorded in
+[`docs/benchmarks/phase-d-codex-e2e-2026-10-15.md`](../docs/benchmarks/phase-d-codex-e2e-2026-10-15.md).
+Token usage is not measured; S2 has no verified OpenCode run and must be
+labelled `scripted second client` if recorded. The gateway sees MCP traffic
+only, not Codex built-in tools or model calls.
+
+The 2026-10-16 live rerun in that report also covers Codex AFTER S3 calls and
+S4 description/annotation quarantine. In the S4 fixture, the changed tool is
+removed from Codex's first catalog while `stable` remains callable.
+
 All commands below assume the repository is at
 `/Users/soumyajitghosh/Downloads/SQRing`.
 
@@ -25,6 +54,12 @@ the standard installation that directory is `~/.codex`.
 cp /Users/soumyajitghosh/Downloads/SQRing/demo/codex-config-before.toml ~/.codex/sqring-before.config.toml
 cp /Users/soumyajitghosh/Downloads/SQRing/demo/codex-config-after.toml ~/.codex/sqring-after.config.toml
 ```
+
+The AFTER profile scopes `default_tools_approval_mode = "approve"` to its
+`everything` server so the isolated fixture's memory writes can run in the
+demo. Keep this setting inside `[mcp_servers.everything]`; Codex ignores it at
+the profile's top level. Do not copy this approval policy into general project
+configuration for an unreviewed upstream.
 
 Inspect what each profile exposes before presenting:
 

@@ -188,3 +188,18 @@ unstable; registered buffers, SQPOLL and zero-copy did not justify defaults.
   dimensions, selection rule, M, efConstruction, and efSearch for every row.
   This is a separate geometric diagnostic, not a W3 retrieval-quality result;
   keep the cache and dataset-derived vectors outside Git.
+- 2026-10-17: No qualifying four-physical-core Linux host was available under
+  the credits-only constraint before this amendment. The Azure for Students
+  request for four Dpsv6-family vCPUs in UAE North (request
+  `70c3bd8a-cb9d-4177-9cad-748e3866abe2`) failed with
+  `ResourceNotAvailableForOffer`; all five allowed regions still had zero
+  eligible Arm-family vCPU quota at the last check. One W2 run may therefore
+  be performed on the local Mac as an **exploratory, legacy-runtime** condition
+  without dedicated-core isolation. Keep the original W2 fixture, trial and
+  sample counts, timing boundaries, analysis, thresholds, and kill criteria
+  unchanged; record the source and protocol SHAs, platform, power state,
+  background load, A/A coefficient of variation, and any deviations. Compare
+  its observations with the original thresholds only for context. This does
+  not score or replace the registered Linux-host gate, which remains pending,
+  and cannot support an `io_uring`-versus-epoll performance claim. Do not run
+  this exploratory condition before review of this dated amendment.

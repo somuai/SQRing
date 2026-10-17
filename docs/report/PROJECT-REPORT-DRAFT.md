@@ -105,13 +105,22 @@ Exact-commit CI note for review: the isolated CI-fix commit
 [`44e0812f`](https://github.com/somuai/SQRing/commit/44e0812fe993f2f87c5eb50d265bafc108cf61c0)
 passed its coverage and Goal 11 fixed-environment benchmark jobs, but its
 Rust checks job failed Clippy's `assertions_on_constants` lint on two
-Goal 11 benchmark test assertions. Its separate soak job passed: HTTP
-one-minute-window p99.9 was 1.285 ms first and 1.201 ms last, compared with
-0.388 ms and 1.259 ms in the earlier run. The first windows differ by about
-3.3×; host variability is a hypothesis, not an established cause, and the
-earlier drift remains unexplained. [ledger: A separate Goal 11 15-minute soak]
-This run is **not** green and is not the final
-submission-commit run; Goal 12/13 closeout remains open.
+Goal 11 benchmark test assertions. That run is **not** green. The repair
+commit [`7b4d7f5`](https://github.com/somuai/SQRing/commit/7b4d7f5478140ed10a342bdd874aec60c8f2ab07)
+subsequently passed all seven standard CI jobs on the isolated branch, but is
+not yet the final submission-commit run; Goal 12/13 closeout remains open.
+
+| Goal 11 soak observation | First measured minute HTTP p99.9 | Last measured minute HTTP p99.9 | Sampled in-flight / queue-depth evidence | RSS and allocator evidence |
+|---|---:|---:|---|---|
+| Original | 0.388 ms | 1.259 ms | Queue depth and in-flight not recorded. | Server RSS 9,532→9,752 KiB; harness RSS 7,492→8,096 KiB; allocator gauges absent. [ledger: Goal 11 soak completed 900 measured seconds] |
+| `44e0812f` | 1.285 ms | 1.201 ms | In-flight gauge was 0 at every minute sample; queue depth not recorded. | Server RSS 9,972→10,120 KiB; harness RSS 7,924→10,248 KiB; allocator gauges absent. [ledger: A separate Goal 11 15-minute soak] |
+| `7b4d7f5` | 0.672 ms | 1.950 ms | In-flight gauge was 0 at every minute sample; queue depth not recorded. | Server RSS 9,828→10,112 KiB; harness RSS 8,076→10,592 KiB; allocator gauges absent. [ledger: A third Goal 11 15-minute soak] |
+
+These are three observations, not a stability claim. Two drift upward and one
+does not; first windows also differ markedly across hosted runners. Hosted
+runner noise, SQRing accumulation, and harness effects remain competing
+hypotheses. Minute-sampled in-flight values cannot exclude short queues, and
+RSS alone cannot attribute allocator fragmentation or histogram behavior.
 
 On 2026-10-17, a local compile-time-assertion repair cleared that Clippy
 failure. Full local fmt, build, workspace tests, strict Clippy, and the clean

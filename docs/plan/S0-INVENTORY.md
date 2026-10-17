@@ -1,0 +1,250 @@
+# S0 local-only worktree inventory
+
+Captured 2026-10-14 IST using:
+`git -c core.fsmonitor=false -c core.untrackedCache=false status --short --untracked-files=all`.
+The ordinary cached status omitted several newly created files, despite them
+being present and not ignored; this fresh scan corrects that inventory.
+No persistent Git setting, staging, file move or deletion was performed.
+Keep this report local; it is excluded from the suggested commit commands.
+
+## SQRing modified/untracked files (34)
+
+```text
+ M .github/workflows/preflight-linux-verify.yml
+ M README.md
+ M crates/sqring-bench/src/bin/goal11-soak.rs
+ M crates/sqring-memory/src/lib.rs
+ M crates/sqring-persist/src/lib.rs
+ M crates/sqring-shard/src/lib.rs
+ M deploy/config.json
+ M docs/claims-ledger.md
+ M docs/design/phase-0-open-gates.md
+ M docs/design/preflight-linux-verification.md
+ M scripts/linux-verify.sh
+ M scripts/phase-a-soak-linux.sh
+ M src/http.rs
+ M src/main.rs
+ M src/production.rs
+?? docs/benchmarks/binary-vector-prototype-macos-2026-10-13.txt
+?? docs/benchmarks/checkpoint-highwater-macos-2026-10-13.txt
+?? docs/benchmarks/checkpoint-queue-10k-macos-2026-10-13.txt
+?? docs/benchmarks/checkpoint-queue-macos-2026-10-13.txt
+?? docs/benchmarks/deadline-quality-macos-2026-10-14.txt
+?? docs/benchmarks/default-cap-test-macos-2026-10-14.txt
+?? docs/benchmarks/recovery-hypotheses-macos-2026-10-14.txt
+?? docs/benchmarks/recovery-single-build-macos-2026-10-13.txt
+?? docs/benchmarks/recovery-stage-macos-2026-10-13.txt
+?? docs/design/deadline-cap-defaults.md
+?? docs/design/recovery-checkpoint-followup.md
+?? docs/plan/MASTER-PLAN.md
+?? docs/plan/PHASES-A-H.md
+?? docs/plan/RECOVERY-FOLLOWUP.md
+?? docs/plan/S0-HANDOFF.md
+?? docs/plan/S0-INVENTORY.md
+?? docs/plan/WIN-PLAN.md
+?? docs/preregistration.md
+?? tests/default_capacity_recovery.rs
+```
+
+## Unrelated portfolio/OS/PDF review files (192)
+
+Every path below is excluded from the suggested commit groups and left intact.
+These are filenames only; no contents or credentials were read for this inventory.
+
+```text
+?? .DS_Store
+?? .portfolio-source-captures/source-command-latest.png
+?? .portfolio-source-captures/source-desktop-00.png
+?? .portfolio-source-captures/source-desktop-01.png
+?? .portfolio-source-captures/source-desktop-02.png
+?? .portfolio-source-captures/source-desktop-03.png
+?? .portfolio-source-captures/source-desktop-04.png
+?? .portfolio-source-captures/source-desktop-05.png
+?? .portfolio-source-captures/source-desktop-06.png
+?? .portfolio-source-captures/source-desktop-07.png
+?? .portfolio-source-captures/source-desktop-08.png
+?? .portfolio-source-captures/source-desktop-command-palette.png
+?? .portfolio-source-captures/source-desktop-light.png
+?? .portfolio-source-captures/source-desktop-theme-alt.png
+?? .portfolio-source-captures/source-mobile-00.png
+?? .portfolio-source-captures/source-mobile-01.png
+?? .portfolio-source-captures/source-mobile-02.png
+?? .portfolio-source-captures/source-mobile-03.png
+?? .portfolio-source-captures/source-mobile-04.png
+?? .portfolio-source-captures/source-mobile-05.png
+?? .portfolio-source-captures/source-mobile-06.png
+?? .portfolio-source-captures/source-mobile-07.png
+?? .portfolio-source-captures/source-mobile-08.png
+?? .portfolio-source-captures/source-mobile-09.png
+?? .portfolio-source-captures/source-mobile-10.png
+?? .portfolio-source-captures/source-mobile-menu.png
+?? docs/design/portfolio-certifications.md
+?? docs/design/portfolio-command-palette-and-visitor-privacy.md
+?? docs/design/portfolio-content-identity-resume.md
+?? docs/design/portfolio-cursor-and-theme-transition.md
+?? docs/design/portfolio-fidelity-polish.md
+?? docs/design/portfolio-follower-friends-restore.md
+?? docs/design/portfolio-full-structure-parity.md
+?? docs/design/portfolio-github-communities-and-type-scale.md
+?? docs/design/portfolio-github-webhook.md
+?? docs/design/portfolio-live-footer-and-glow.md
+?? docs/design/portfolio-live-github-data.md
+?? docs/design/portfolio-living-github-layer.md
+?? docs/design/portfolio-motion-performance-polish.md
+?? docs/design/portfolio-profile-switcher.md
+?? docs/design/portfolio-project-hover-previews.md
+?? docs/design/portfolio-reference-completion.md
+?? docs/design/portfolio-reference-hover-and-contribution-dots.md
+?? docs/design/portfolio-spotify-and-interaction-polish.md
+?? docs/design/portfolio-spotify-now-playing.md
+?? docs/design/portfolio-spotify-realtime.md
+?? docs/design/portfolio-vercel-deployment.md
+?? docs/design/portfolio-xevrion-clone.md
+?? portfolio/.DS_Store
+?? portfolio/.env.example
+?? portfolio/.gitignore
+?? portfolio/.npmrc
+?? portfolio/.openai/hosting.json
+?? portfolio/AGENTS.md
+?? portfolio/api/github/portfolio.js
+?? portfolio/api/github/utils.js
+?? portfolio/api/portfolio/visit.js
+?? portfolio/api/spotify/callback.js
+?? portfolio/api/spotify/login.js
+?? portfolio/api/spotify/now-playing.js
+?? portfolio/api/spotify/utils.js
+?? portfolio/audit-visual/01-reference-desktop.png
+?? portfolio/audit-visual/02-local-desktop.png
+?? portfolio/audit-visual/03-local-desktop-light.png
+?? portfolio/audit-visual/04-reference-mid.png
+?? portfolio/audit-visual/05-local-mid.png
+?? portfolio/audit-visual/06-reference-open-source.png
+?? portfolio/audit-visual/07-local-open-source.png
+?? portfolio/audit-visual/08-reference-guestbook.png
+?? portfolio/audit-visual/09-local-guestbook.png
+?? portfolio/audit-visual/10-reference-fun.png
+?? portfolio/audit-visual/11-local-fun.png
+?? portfolio/audit-visual/12-reference-footer.png
+?? portfolio/audit-visual/13-local-footer.png
+?? portfolio/audit-visual/14-reference-footer-bottom.png
+?? portfolio/audit-visual/15-local-footer-bottom.png
+?? portfolio/audit-visual/16-reference-mobile.png
+?? portfolio/audit-visual/17-local-mobile.png
+?? portfolio/audit-visual/18-local-mobile-menu.png
+?? portfolio/audit-visual/19-local-command-palette.png
+?? portfolio/audit-visual/20-reference-command-palette.png
+?? portfolio/audit-visual/21-reference-experience-expanded.png
+?? portfolio/audit-visual/22-local-experience-expanded.png
+?? portfolio/db/migrations/0001_github_stargazers.sql
+?? portfolio/db/schema.js
+?? portfolio/design-qa.md
+?? portfolio/dist/.openai/hosting.json
+?? portfolio/dist/client/assets/fonts/space-grotesk-bold.woff2
+?? portfolio/dist/client/assets/fonts/space-grotesk-medium.woff2
+?? portfolio/dist/client/assets/fonts/space-grotesk-regular.woff2
+?? portfolio/dist/client/assets/fonts/space-grotesk-variable.woff2
+?? portfolio/dist/client/assets/images/banner-dark.webp
+?? portfolio/dist/client/assets/images/banner-light.webp
+?? portfolio/dist/client/assets/images/company-asian-paints.png
+?? portfolio/dist/client/assets/images/company-dhamm.png
+?? portfolio/dist/client/assets/images/github-somuai.png
+?? portfolio/dist/client/assets/images/org-dokploy.png
+?? portfolio/dist/client/assets/images/org-huggingface.png
+?? portfolio/dist/client/assets/images/project-nandatown.png
+?? portfolio/dist/client/assets/images/project-parity.png
+?? portfolio/dist/client/assets/images/project-prava.png
+?? portfolio/dist/client/assets/images/project-shaasthi.png
+?? portfolio/dist/client/assets/images/soumyajit-ghosh-real.png
+?? portfolio/dist/client/assets/images/soumyajit-ghosh.jpg
+?? portfolio/dist/client/assets/index-BvhIrQ4R.css
+?? portfolio/dist/client/assets/index-CWHgMnCb.js
+?? portfolio/dist/client/assets/resume/Soumyajit-Ghosh-Resume.pdf
+?? portfolio/dist/client/index.html
+?? portfolio/dist/server/index.js
+?? portfolio/index.html
+?? portfolio/package-lock.json
+?? portfolio/package.json
+?? portfolio/public/assets/fonts/space-grotesk-bold.woff2
+?? portfolio/public/assets/fonts/space-grotesk-medium.woff2
+?? portfolio/public/assets/fonts/space-grotesk-regular.woff2
+?? portfolio/public/assets/fonts/space-grotesk-variable.woff2
+?? portfolio/public/assets/images/banner-dark.webp
+?? portfolio/public/assets/images/banner-light.webp
+?? portfolio/public/assets/images/company-asian-paints.png
+?? portfolio/public/assets/images/company-dhamm.png
+?? portfolio/public/assets/images/github-somuai.png
+?? portfolio/public/assets/images/org-dokploy.png
+?? portfolio/public/assets/images/org-huggingface.png
+?? portfolio/public/assets/images/project-nandatown.png
+?? portfolio/public/assets/images/project-parity.png
+?? portfolio/public/assets/images/project-prava.png
+?? portfolio/public/assets/images/project-shaasthi.png
+?? portfolio/public/assets/images/soumyajit-ghosh-real.png
+?? portfolio/public/assets/images/soumyajit-ghosh.jpg
+?? portfolio/public/assets/resume/Soumyajit-Ghosh-Resume.pdf
+?? portfolio/qa/audit-current/01-reference-top.png
+?? portfolio/qa/audit-current/02-local-top.png
+?? portfolio/qa/audit-motion/local-command.png
+?? portfolio/qa/audit-motion/local-top.png
+?? portfolio/qa/audit-motion/reference-command.png
+?? portfolio/qa/audit-motion/reference-top.png
+?? portfolio/qa/comparison-desktop-normalized.png
+?? portfolio/qa/comparison-desktop.png
+?? portfolio/qa/comparison-enhanced-desktop.png
+?? portfolio/qa/comparison-mobile-normalized.png
+?? portfolio/qa/comparison-mobile.png
+?? portfolio/qa/enhanced-activity.png
+?? portfolio/qa/enhanced-desktop-top.png
+?? portfolio/qa/enhanced-desktop.png
+?? portfolio/qa/enhanced-mobile.png
+?? portfolio/qa/fidelity-polish-desktop.png
+?? portfolio/qa/final-motion-local.png
+?? portfolio/qa/final-motion-palette.png
+?? portfolio/qa/final-motion-ref-mobile-menu.png
+?? portfolio/qa/final-motion-ref.png
+?? portfolio/qa/implementation-desktop-command.png
+?? portfolio/qa/implementation-desktop-full.png
+?? portfolio/qa/implementation-desktop-v1.png
+?? portfolio/qa/implementation-desktop-v2-normalized.png
+?? portfolio/qa/implementation-desktop-v2.png
+?? portfolio/qa/implementation-mobile-menu.png
+?? portfolio/qa/implementation-mobile-v1.png
+?? portfolio/qa/implementation-mobile-v2-normalized.png
+?? portfolio/qa/implementation-mobile-v2.png
+?? portfolio/qa/mobile-audit/01-reference-mobile.png
+?? portfolio/qa/mobile-audit/02-local-mobile-top.png
+?? portfolio/qa/mobile-audit/02-local-mobile.png
+?? portfolio/qa/mobile-audit/03-reference-footer.png
+?? portfolio/qa/mobile-audit/04-local-footer.png
+?? portfolio/qa/mobile-audit/05-reference-menu.png
+?? portfolio/qa/mobile-audit/06-local-menu.png
+?? portfolio/qa/mobile-audit/07-reference-contact-fun.png
+?? portfolio/qa/mobile-audit/08-local-contact-fun.png
+?? portfolio/qa/parallel-ui-final.png
+?? portfolio/qa/reference-completion-desktop.png
+?? portfolio/qa/reference-completion-details.png
+?? portfolio/qa/stars-local-1.png
+?? portfolio/qa/stars-local-2.png
+?? portfolio/qa/stars-ref-1.png
+?? portfolio/qa/stars-ref-2.png
+?? portfolio/scripts/prepare-sites-build.mjs
+?? portfolio/src/App.jsx
+?? portfolio/src/main.jsx
+?? portfolio/src/styles.css
+?? portfolio/tests/sites-worker.test.mjs
+?? portfolio/tests/spotify-api.test.mjs
+?? portfolio/tests/visitor-api.test.mjs
+?? portfolio/ux-audit/01-portfolio-top.png
+?? portfolio/ux-audit/02-reference-top.png
+?? portfolio/vercel.json
+?? portfolio/vite.config.mjs
+?? portfolio/worker/index.js
+?? tests/.DS_Store
+?? tests/fixtures/.DS_Store
+?? tests/fixtures/mcp-inspector/.DS_Store
+?? tmp/pdfs/resume-review/page-1.png
+?? tmp/pdfs/resume-review/page-2.png
+```
+
+No staged diff was present at inspection. The base checkpoint is ea94ca0;
+current branch codex/phase-a-recovery-checkpoint has no upstream remote branch.

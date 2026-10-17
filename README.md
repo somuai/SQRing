@@ -105,22 +105,46 @@ open their exact revisions.
 - **Goal 10 — Measured vector-index decision** ([`a4448d1`](https://github.com/somuai/SQRing/commit/a4448d11da167615273243e110222c2ac8ba9f1a)): kept exact search for small indexes and added a measured USearch HNSW accelerator with exact reranking and safe fallback.
 - **Goal 11 — Full-system evidence** ([`715bdf3`](https://github.com/somuai/SQRing/commit/715bdf318dce7239e54ffb6ab17208939701447d)): committed reproducible Redis/Dragonfly, native-memory, persistence, MCP Inspector, and 15-minute soak results.
 
-**Goal 12 is in progress.** Its benchmark processes, checkpoints, datasets,
-models, and results are not documented as complete here. **Goals 13–15 are
-upcoming.** No completed implementation or evidence is claimed for them.
+**Goal 12's full benchmark computation is complete:** 2,486 question rows
+passed through retrieval, answering, and local-model judging; the hash-bound
+summary and methodology are in the [benchmark protocol](docs/benchmark-protocol.md).
+Its formal closeout still requires both workflows green on the final submitted
+commit. All seven [standard CI jobs](https://github.com/somuai/SQRing/actions/runs/39060895240)
+passed on the isolated repair commit `7b4d7f5`, but that branch does not yet
+contain the later work or a same-SHA dedicated Linux run. **Goal 13's gateway
+controls are implemented and locally tested**, but their final Linux CI closeout
+is likewise not established. **Goals 14
+and 15 are not complete**; documentation,
+demo, and release preparation must not be presented as shipped work.
 
 ## Benchmark results
 
-The complete methodology, environment, workloads, caveats, and native-operation
-tables are in [`docs/benchmark-protocol.md`](docs/benchmark-protocol.md). The
-accepted Goal 11 RESP rows used 100,000 observations after 1,000 warmups:
+The complete methodology, raw sources, and native-operation tables are in the
+[`benchmark protocol`](docs/benchmark-protocol.md) and
+[`claims ledger`](docs/claims-ledger.md). The p99.9 pairs below are **SQRing
+RESP client / Tokio-epoll client**, with 100,000 observations per client row;
+they are not backend-only server capacity figures.
 
-| Backend | Client | p99.9 |
-| --- | --- | ---: |
-| Redis 8.8.2 | SQRing / `io_uring` | 203.889 us |
-| Redis 8.8.2 | `redis` / Tokio epoll | 144.859 us |
-| Dragonfly 1.40.0 | SQRing / `io_uring` | 236.592 us |
-| Dragonfly 1.40.0 | `redis` / Tokio epoll | 229.032 us |
+| Date and condition | Platform | Backend | SQRing p99.9 | Tokio p99.9 |
+|---|---|---|---:|---:|
+| 2026-08-26, historical sequential, **asymmetric timer** | Azure Linux x86-64 | Redis 8.8.2 | 203.889 µs | 144.859 µs |
+| 2026-08-26, historical sequential, **asymmetric timer** | Azure Linux x86-64 | Dragonfly 1.40.0 | 236.592 µs | 229.032 µs |
+| 2026-09-14, corrected sequential, depth one | Docker Desktop LinuxKit ARM64 | Redis 8.8.2 | 179.750 µs | 145.584 µs |
+| 2026-09-14, corrected sequential, depth one | Docker Desktop LinuxKit ARM64 | Dragonfly 1.40.0 | 223.292 µs | 433.083 µs |
+| 2026-09-14, 1,000 connections, depth one each | Docker Desktop LinuxKit ARM64 | Redis 8.8.2 | 11,223.584 µs | 6,561.125 µs |
+| 2026-09-14, 1,000 connections, depth one each | Docker Desktop LinuxKit ARM64 | Dragonfly 1.40.0 | 6,319.459 µs | 9,102.417 µs |
+| 2026-09-14, Dragonfly sequential stability repeat | Docker Desktop LinuxKit ARM64 | Dragonfly 1.40.0 | 286.166 µs | 258.125 µs |
+
+The historical timer boundary was unfair and is retained only as historical
+evidence. The corrected Redis rows favor epoll at p99.9 in both measured
+regimes. The 1,000-connection condition is **not pipelining** (one request
+outstanding per connection). Dragonfly's corrected sequential apparent winner
+reversed on its repeat; the Tokio p99.9 changed 40.4% on the shared VM, so
+there is no stable winner claim. Separately, a three-trial virtualized
+[`memtier_benchmark` server characterization](docs/benchmark-protocol.md)
+reported Redis p99.9 of 9.535/10.367/9.343 ms and Dragonfly p99.9 of
+9.407/9.407/9.215 ms; those are backend/load-generator results, **not**
+SQRing-vs-Tokio comparisons.
 
 The same accepted run completed a 60-second warmup and 900 measured seconds
 with 100 HTTP workers, 32 agents, and a separate native-memory worker. It
@@ -132,6 +156,53 @@ negative latency-drift observation whose cause was not isolated.
 
 These measurements are infrastructure results for the declared environment and
 workloads. They do not establish retrieval-quality superiority.
+
+**T9 diagnosis is pending: the required Azure for Students Arm-family quota
+was not granted.** The four-vCPU UAE North request failed with
+`ResourceNotAvailableForOffer`; the checked eligible families had zero quota
+across all five allowed regions. No T9 VM or performance run was started.
+Its unchanged-build A/A noise floor,
+1/16/64/256-connection Redis sweep, per-request syscall/context-switch
+profiling, flamegraph attribution, and recall-versus-QPS curve have not been
+measured on a qualifying host. The earlier forced-`io_uring` Linux CI pass is
+correctness evidence only. The historical rows above do not establish a
+general `io_uring`-versus-epoll performance winner.
+The dated [preregistration amendment](docs/preregistration.md) permits only
+an exploratory macOS/legacy-runtime W2 condition for context; it does not
+close the registered Linux gate, and no W2 run has been recorded yet.
+An exploratory macOS HNSW check now uses 300 disjoint queries against 10,000
+indexed vectors in each of two different conditions. At production index
+settings, recall@10 versus exact cosine was 0.8753 on synthetic 1,536-d
+vectors and 0.9973 on Goal 12 cached 1,024-d memory vectors queried with
+distinct LongMemEval question embeddings. The historical Goal 10 synthetic
+failure remains in the protocol; the different dimensions and distributions
+do not identify its cause by themselves. Query-bootstrap intervals, all four
+settings, index-build times and index-allocation measurements are in the
+[claims ledger](docs/claims-ledger.md). This is not labelled retrieval quality,
+Linux T9 throughput, or a QPS result; production defaults were not changed.
+An exploratory 1,024-d synthetic control scored 0.9010 at the same settings,
+versus 0.9973 for 1,024-d real embeddings; dimension alone does not explain
+the observed difference. Fresh-process RSS deltas were inconsistent (including
+a negative delta), so no index-memory claim is made from them.
+
+The local W3 labelled-session evaluation used 470 answerable LongMemEval
+questions and separately reported 30 with no annotated relevant session.
+Answerable haystacks contained 38–62 candidate sessions per question (median
+47); the unanswerable cases had 43–53 (median 49). At the registered k=20
+gate, dense Recall/nDCG were 0.9876/0.9237, BM25 0.9615/0.8556, and equal-
+weight RRF hybrid 0.9938/0.9195. **The hybrid non-inferiority gate passes**:
+its Recall is 0.0062 higher and nDCG 0.0042 lower than dense, within the 0.01
+margin. **The separate improvement claim fails**: hybrid nDCG is not >=0.02
+above dense and its paired 95% interval crosses zero. Do not call hybrid
+better than dense. Dense exceeds BM25 on Recall and nDCG at k=5/10/20 with
+paired intervals above zero. All method and pairwise intervals for Recall,
+RecallAny, RecallAll and nDCG, at k=5/10/20, are in the [W3 report](docs/benchmarks/w3-longmemeval-report-2026-10-15.md)
+and [compact result](docs/benchmarks/w3-longmemeval-macos-2026-10-15.json).
+These are offline labelled-session rankings on macOS with explicit caps and
+zero rejections/evictions, not generated-answer scores or an end-to-end agent
+comparison. Licensed raw rows remain on the external SSD; the evaluator
+source was uncommitted when measured, so rerun from a committed SHA before
+release evidence.
 
 ## Security
 
@@ -167,8 +238,10 @@ and [`docs/design/goal-7.md`](docs/design/goal-7.md).
   closest existing system on paper because it is Redis-backed and MCP-native
   with working and long-term memory tiers. SQRing's delta is its Rust,
   `monoio`/`io_uring`, thread-per-core infrastructure and its ability to wrap
-  another MCP server; it has not run LoCoMo or LongMemEval and makes no
-  retrieval-quality comparison.
+  another MCP server. Goal 12 ran LoCoMo and LongMemEval with a local
+  non-comparable answerer/judge, and W3 now measures labelled LongMemEval
+  session retrieval against local BM25, dense, and hybrid baselines; neither
+  result establishes superiority over those memory frameworks.
 
 ## License
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pull partial/complete T9 raw outputs from the EC2 VM. No --delete, ever.
+# Pull partial/complete T9 raw outputs from an AWS or Azure Ubuntu VM. No --delete, ever.
 set -euo pipefail
 
 usage='usage: bash scripts/pull-results.sh [--watch] ubuntu@HOST /home/ubuntu/sqring-t9-OUTPUT LOCAL_ABSOLUTE_DIR SSH_KEY'
@@ -33,7 +33,7 @@ pull_once() {
 }
 
 if [[ "$watch" == true ]]; then
-  trap 'echo "Stopped hourly pulls; run once more before the shutdown timer fires." >&2' INT TERM
+  trap 'echo "Stopped hourly pulls; run once more before the host shutdown deadline." >&2' INT TERM
   while true; do
     pull_once
     sleep 3600

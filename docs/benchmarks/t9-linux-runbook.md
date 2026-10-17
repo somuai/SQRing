@@ -1,4 +1,259 @@
-# T9 AWS Linux runbook (prepared, not yet measured)
+# T9 Linux runbook (prepared, not yet measured)
+
+## Host decision: GitHub Actions and Azure for Students (2026-10-15)
+
+**No T9 performance measurement has run.** This repository is private. GitHub's
+standard `ubuntu-24.04-arm` runner for a private repository has **2 vCPUs,
+8 GiB RAM, and 14 GiB SSD**, not the public-repository 4-vCPU/16-GiB shape.
+It cannot meet T9's unchanged four-distinct-core and 20-GiB-free-disk
+preflight. It can run Linux/forced-`io_uring` **correctness** jobs, but must
+not produce an A/A noise floor, concurrency sweep, QPS, syscall-performance
+comparison, or other T9 performance claim. Private-repository runner minutes
+also consume the account's Actions allowance; check remaining minutes and
+spending settings before dispatch. Do not change repository visibility merely
+to obtain a larger runner.
+
+**Azure is conditional, not qualified yet.** Microsoft's documentation says
+`Standard_D4ps_v5` (Ampere Altra) and `Standard_D4ps_v6` (Cobalt 100) each
+have four vCPUs, 16 GiB RAM, and an entire physical core per vCPU. They are
+non-burstable VM series, but ordinary VMs on a **shared physical host**, not
+exclusive Dedicated Hosts. The subscription's permitted regions, SKU
+restrictions, regional and family quotas, capacity, kernel, `io_uring`
+policy, CPU affinity, governor control, disk space, and price remain
+**unverified**. A visible SKU is not proof that a VM can be deployed. Azure
+for Students may be unable to provision either size; do not upgrade the
+subscription or remove its spending limit merely to run T9. Check the actual
+credit balance and expiry first. Microsoft says Azure for Students credit is
+limited and the subscription is disabled when exhausted unless upgraded;
+verify the spending limit is active on *this* subscription before assuming
+that no card charge is possible.
+
+**Operator-only five-minute eligibility check (no VM creation):**
+
+1. In the Azure portal, select the Azure for Students subscription. Check
+   **Cost Management + Billing > Credits** or the **Azure Sponsorships**
+   balance page for credit remaining and expiry; check **Subscriptions >
+   subscription > Spending limit** and do not remove it. Under **Policy >
+   Assignments**, inspect any **Allowed resource deployment regions** policy.
+   The exact portal menu can vary by tenant; absence of this assignment is
+   not proof of unrestricted regions.
+2. For every permitted region, inspect **Subscriptions > subscription >
+   Usage + quotas** for at least four *available* Total Regional vCPUs and
+   four available vCPUs in the corresponding `Dpsv5` or `Dpsv6` family.
+   These are separate quota checks. The portal's VM creation size picker is
+   the final subscription-specific availability check.
+3. Optionally, in Azure Cloud Shell (you run this yourself, in the correct
+   subscription), inspect usage and candidate SKUs with these read-only
+   commands (replace `REGION` with `uaenorth` or `southeastasia`):
+
+   ```sh
+   az account show --query '{name:name,id:id,state:state}' -o json
+   az vm list-usage -l REGION --query "[].{Quota:name.localizedValue,Current:currentValue,Limit:limit}" -o table
+   az vm list-skus -l REGION --resource-type virtualMachines --all --size Standard_D4ps --query "[?name=='Standard_D4ps_v5' || name=='Standard_D4ps_v6'].{Name:name,Restrictions:restrictions,Locations:locations}" -o json
+   az vm list-skus -l REGION --resource-type virtualMachines --all --size Standard_D4pls_v5 --query "[?name=='Standard_D4pls_v5'].{Name:name,Restrictions:restrictions,Locations:locations}" -o json
+   ```
+
+   Read `Current` and `Limit` and calculate `Limit - Current`; require at
+   least four free in both the `Total Regional vCPUs` row and the family row
+   matching the selected SKU (`DPSv6`, `DPSv5`, or `DPLSv5`). An absent quota
+   row or empty result means **unverified**, not zero or available. A SKU is
+   eligible only if the exact name appears in the chosen region and
+   `restrictions` is empty/`None`; `--all` includes restricted SKUs. The
+   earlier read-only inventory found UAE North `Standard_D4ps_v6`, Southeast
+   Asia `Standard_D4ps_v5`, and Southeast Asia `Standard_D4pls_v5` without
+   listed restrictions; your subscription's quota, present capacity, and
+   ability to deploy remain unverified. Microsoft's Dpsv5/Dpsv6 docs specify
+   4 vCPUs/16 GiB and one physical core per vCPU for the 4-core Arm sizes.
+   D4pls v5 is the lower-memory 4-vCPU/8-GiB option; confirm its actual
+   topology with `lscpu` after launch and pass every preflight gate. Do not
+   substitute B-series or an unverified x86 size.
+
+**If a qualifying Azure size is actually available, you perform setup:**
+On 2026-10-15, this subscription's read-only policy listed UAE North,
+Southeast Asia, Austria East, Central India, and Malaysia West. `az vm
+list-skus` showed unrestricted `Standard_D4ps_v6` in UAE North and
+unrestricted `Standard_D4ps_v5` / `Standard_D4pls_v5` in Southeast Asia.
+However, `az vm list-usage -l REGION -o table` returned **no quota rows in
+all five regions**. That does not establish four available regional or
+family vCPUs, so T9 is still pending. The review-only
+[`azure-create-t9-vm.sh`](../../scripts/azure-create-t9-vm.sh) refuses to run
+without operator-entered regional and family quotas of at least four;
+[`azure-delete-t9.sh`](../../scripts/azure-delete-t9.sh) prints the group
+contents and demands confirmation before deletion. Neither has been run.
+The [Azure Retail Prices API](https://prices.azure.com/api/retail/prices?currencyCode=USD&%24filter=armRegionName%20eq%20%27uaenorth%27%20and%20armSkuName%20eq%20%27Standard_D4ps_v6%27%20and%20priceType%20eq%20%27Consumption%27)
+returned USD 0.171/hour for UAE North D4ps v6 on-demand on that date;
+`--max-hours 12` means at most USD 2.052 in **compute** at that rate, plus
+disk, public IP, egress, and possible taxes. Verify the current rate and
+student-credit balance before any launch.
+
+create a dedicated T9 resource group; choose Ubuntu 24.04 arm64 and an OS disk
+of at least 64 GiB. This is a provisioning recommendation, not a measured
+consumption figure: Rust release artifacts, C++ dependencies, package caches,
+and raw stage outputs can fill a smaller default disk. The prepare stage still
+requires 20 GiB *free after setup*; verify it on the actual VM. Allow inbound SSH
+only from your current public IP `/32`; avoid opening MCP, Redis, or profiler
+ports. Record the Azure portal's estimated VM, disk, and public-IP costs and
+the credit balance. Enable **VM > Operations > Auto-shutdown** immediately,
+select a same-day time and time zone, and verify the setting. A guest-OS
+`shutdown -h` normally leaves an Azure VM **Stopped (Allocated) and still
+compute-billed**; do not use AWS's OS-shutdown/terminate guard as an Azure
+substitute. At finish, pull outputs to the SSD, delete the **entire T9
+resource group**, then verify its VM, disks, public IP, and any snapshots
+are gone. Azure budgets and auto-shutdown are safeguards, not a guaranteed
+hard cost cap.
+
+The prepared Azure adapter is `scripts/t9-run-azure.sh`. It runs the **same**
+T9 stages, Linux preflight, pinned-core assignments, forced-`io_uring` smoke,
+A/A CV <=5% hard gate, `--max-hours`, per-stage time and disk gates, and raw
+stage archiving as AWS. It has **no AWS-only call in its path**. You supply the
+size, Region, actual hourly quote, and an epoch for the Azure portal
+Auto-shutdown time, and explicitly attest that you verified that schedule.
+The script cannot query or prove the portal setting; the manifest records
+`azure-portal-autoshutdown-operator-attested` and
+`provider_shutdown_policy_verified_by_runner=false` (also false for the
+operator-verified EC2 termination policy). It refuses an absent, expired, or
+more-than-24-hours-away deadline, and stops a stage that cannot fit before
+30 minutes prior to the deadline. The full run requires the completed pilot's
+receipt from the **same VM boot and exact source SHA**. Both artifacts retain
+the label `Azure VM, shared host`; this is not bare metal. No Azure T9 result
+exists yet, and successful deployment, portal guard, kernel, perf access,
+preflight, runtime budget, and A/A noise qualification all remain unverified.
+
+**Azure operator sequence, only after SKU/quota/credit checks pass:**
+
+1. Create a dedicated SSH key locally if needed:
+   `ssh-keygen -t ed25519 -f "$HOME/.ssh/sqring_t9_azure" -C sqring-t9-azure`.
+   Keep its private half private. In Azure Portal choose **Virtual machines >
+   Create > Azure virtual machine**, the confirmed region and SKU, Ubuntu
+   24.04 Arm64, SSH public-key authentication, new resource group
+   `sqring-t9-rg`, and an OS disk of at least 64 GiB. Use an NSG with exactly
+   one inbound allow rule: TCP/22 from your current public IPv4 `/32`; add no
+   MCP, Redis, or profiler ports. Do not attach a managed identity/role. Tag
+   the VM `purpose=sqring-t9` and `created_date=YYYY-MM-DD`. The
+   `azure-create-t9-vm.sh` helper is review-only and has not been run.
+
+   Immediately turn on **VM > Operations >
+   Auto-shutdown**, set a same-day time and time zone, and verify it in the
+   portal. On your Mac, add two local reminders: pull results **60 minutes**
+   and **15 minutes** before that time. The reminders are an operator action;
+   the runner does not create or verify them. Do not use guest-OS shutdown
+   as a cost guard. Record the VM resource group for deletion.
+2. Before connecting, check that the VM public IP still matches the NSG
+   source `/32`; after an ISP/public-IP change, SSH will fail until you update
+   the NSG source rule in the portal. These are the read-only IP lookup and
+   SSH login commands:
+
+   ```sh
+   az vm show -d -g sqring-t9-rg -n sqring-t9-vm --query publicIps -o tsv
+   ssh -i "$HOME/.ssh/sqring_t9_azure" bench@VM_PUBLIC_IP
+   ```
+
+   On first login use a clean, reviewed, locally committed checkout; do not
+   copy or run AWS `start-bench-timer.sh`. Keep Goal 12 v3 cache and manifest
+   outside Git. In order, install pinned dependencies, run the forced-driver
+   preflight, then start only the pilot:
+
+   ```sh
+   git clone git@github.com:somuai/SQRing.git ~/SQRing
+   cd ~/SQRing
+   bash scripts/setup-linux-bench-host.sh "$HOME/t9-host-setup.txt"
+   source "$HOME/.cargo/env"
+   ulimit -n 8192
+   bash scripts/bench-host-preflight.sh
+   cp scripts/t9-stage-budgets.example.json "$HOME/t9-stage-budgets.json"
+   ```
+
+   Setup requires passwordless `sudo -n true`; if that fails, stop and resolve
+   the operator account rather than weakening the script. Preflight enforces
+   kernel, four distinct physical cores, forced `io_uring`, and other host
+   gates.
+3. In a fresh SSH shell, set values from your actual Azure VM and portal:
+
+   ```sh
+   cd ~/SQRing
+   source "$HOME/.cargo/env"
+   ulimit -n 8192
+   export T9_INSTANCE_TYPE='Standard_D4ps_v5' # or the actually deployed size
+   export T9_REGION='REPLACE_WITH_ACTUAL_REGION'
+   export T9_HOURLY_PRICE_USD='REPLACE_WITH_PORTAL_QUOTE'
+   export T9_AZURE_AUTOSHUTDOWN_CONFIRMED=1 # only after verifying in portal
+   export T9_AZURE_AUTOSHUTDOWN_EPOCH='REPLACE_WITH_UTC_UNIX_EPOCH'
+   export T9_CREDIT_BALANCE_USD='REPLACE_WITH_CURRENT_CREDIT_BALANCE'
+   export T9_MAX_HOURS='REPLACE_WITH_HOURS_BEFORE_AUTOSHUTDOWN_RESERVE'
+   bash scripts/t9-run-azure.sh "$HOME/sqring-t9-azure-pilot" --pilot \
+     --max-hours "$T9_MAX_HOURS" --stage-budgets "$HOME/t9-stage-budgets.json" \
+     --credit-balance "$T9_CREDIT_BALANCE_USD"
+   ```
+
+   Review every allocation in `$HOME/t9-stage-budgets.json` before this
+   pilot. The epoch must correspond to the
+   **portal's actual configured date/time**, converted to UTC; check it with
+   `date -u -d "@$T9_AZURE_AUTOSHUTDOWN_EPOCH"` on Ubuntu. The pilot is
+   planning-only and may fail on a small stage allocation. Pull its outputs
+   before continuing. Do not treat it as a T9 result.
+4. If the pilot completes, A/A projection and available credit/time are
+   acceptable, and the same VM is still up, copy the external Goal 12 v3
+   cache and manifest. Set `T9_GOAL12_V3_CACHE` and
+   `T9_GOAL12_V3_MANIFEST` to their **VM paths**, then run:
+
+   ```sh
+   bash scripts/t9-run-azure.sh "$HOME/sqring-t9-azure-full" \
+     --pilot-receipt "$HOME/sqring-t9-azure-pilot" \
+     --max-hours "$T9_MAX_HOURS" --stage-budgets "$HOME/t9-stage-budgets.json" \
+     --credit-balance "$T9_CREDIT_BALANCE_USD"
+   ```
+
+   The full runner checks the receipt's provider, size, Region, tenancy,
+   source SHA, and boot ID. Any mismatch refuses the run. A/A CV >5% stops
+   before the sweep unless explicitly overridden for **exploration only**.
+5. On the Mac, use the existing `scripts/pull-results.sh --watch` every
+   hour with the Azure SSH destination, full output path, SSD destination,
+   and SSH key. The SSD must be mounted **writable** for this later transfer;
+   the current read-only mount used for local recall inspection is not a
+   transfer destination. Do a final pull before Auto-shutdown. Then delete the entire
+   T9 Azure resource group and verify VM, disks, public IP, and snapshots
+   are gone. Neither Auto-shutdown nor a budget email guarantees zero cost.
+
+**Stage-specific disk floors:** the preflight still checks Linux, kernel,
+four distinct physical cores, `io_uring`, tools, and governor, but no
+longer applies a single 20-GiB free-space gate. Immediately before each
+stage, `scripts/t9-stage-disk.sh` checks free space on the actual build and
+output filesystems. If both paths share a filesystem, the two floors are
+added. The stage refuses to start if it cannot fit; earlier completed
+stage directories are never deleted to make space.
+
+| Stage | Build-filesystem floor | Output-filesystem floor | Same-filesystem floor |
+| --- | ---: | ---: | ---: |
+| prepare (npm, Cargo release builds, Redis smoke) | 18 GiB | 2 GiB | 20 GiB |
+| A/A repetition 1 | 0 | 2 GiB | 2 GiB |
+| A/A repetition 2 | 0 | 2 GiB | 2 GiB |
+| pilot summary or A/A noise analysis | 0 | 0.25 GiB | 0.25 GiB |
+| Redis concurrency sweep | 0 | 2 GiB | 2 GiB |
+| syscall/perf/flamegraph profiling | 0 | 1 GiB | 1 GiB |
+| HNSW synthetic and v3-cache sweep | 0 | 1 GiB | 1 GiB |
+
+These are **conservative configured minimum free-space floors**, not
+measured output sizes, exact disk forecasts, or replacements for runtime
+write-error detection. The first real pilot may show they need adjustment;
+any change must be dated and reviewed before a full run. The 20-GiB
+initial floor is preserved for `prepare` on a shared filesystem, then
+space is checked again before each later stage. The core-count,
+forced-driver, and A/A gates are unchanged. The runner rejects an externally
+set `CARGO_TARGET_DIR` so the build floor applies to the actual `target/`
+filesystem in the checkout.
+
+Sources: [GitHub hosted runner sizes and private-repo billing](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
+[Dpsv5 specifications](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dpsv5-series),
+[Dpsv6 specifications](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dpsv6-series),
+[subscription-aware SKU listing](https://learn.microsoft.com/en-us/cli/azure/vm#az-vm-list-skus),
+[SKU restrictions](https://learn.microsoft.com/en-us/azure/azure-resource-manager/troubleshooting/error-sku-not-available),
+[regional vCPU quotas](https://learn.microsoft.com/en-us/azure/azure-resource-manager/troubleshooting/error-resource-quota),
+[Azure for Students balance](https://learn.microsoft.com/en-us/azure/education-hub/faq),
+[spending-limit behavior](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/spending-limit),
+[VM states and billing](https://learn.microsoft.com/en-us/azure/virtual-machines/states-billing),
+[portal auto-shutdown](https://learn.microsoft.com/en-us/azure/virtual-machines/auto-shutdown-vm).
+
+## AWS path (existing, not launched)
 
 Target: Ubuntu 24.04 **arm64** on EC2 `c7g.xlarge` in **eu-north-1
 (Stockholm)**, On-Demand and shared tenancy. AWS lists four Graviton3 cores,
@@ -61,8 +316,8 @@ measured and projected wall time; it does not claim a full T9 cost.
 5. Open **EC2 > Instances > Launch instances**. Choose a verified Ubuntu
    24.04 **arm64** AMI, `c7g.xlarge`, **On-Demand**, shared tenancy, the T9
    key and security group. Use an encrypted gp3 root EBS volume sized for
-   at least 20 GiB *free* after setup (for example, 40 GiB total; verify
-   the EBS price separately),
+   at least 20 GiB *free* after setup (recommend an OS disk of at least
+   64 GiB; verify the EBS price separately),
    and set **Delete on termination = Yes**. Under **Advanced details > Shutdown
    behavior**, choose **Terminate**, not Stop; leave termination protection
    off. Under **Advanced details > Metadata version**, require **IMDSv2**;
@@ -214,6 +469,7 @@ rsync -e "ssh -i $T9_SSH_KEY" -az --checksum '/Volumes/T7 Shield/SQRing-goal12/r
 export T9_GOAL12_V3_CACHE="$HOME/sqring-goal12-v3-input/embedding-cache.jsonl"
 export T9_GOAL12_V3_MANIFEST="$HOME/sqring-goal12-v3-input/run-manifest.json"
 bash scripts/t9-run.sh "$HOME/sqring-t9-raw-2026-10-14" \
+  --pilot-receipt "$HOME/sqring-t9-pilot-2026-10-14" \
   --max-hours "$T9_MAX_HOURS" --stage-budgets "$HOME/t9-stage-budgets.json" \
   --credit-balance "$T9_CREDIT_BALANCE_USD"
 ```
@@ -283,3 +539,18 @@ may cut a transfer short; do not treat a partial file as a completed result.
 The requested diagnosis of environment noise vs workload shape vs
 implementation cost is written **after** inspecting all raw outputs. No
 numbers or winner claims are present in this preparation document.
+
+## 2026-10-17 Azure student-offer outcome
+
+**T9 pending: quota not granted.** The request for four Dpsv6-family vCPUs in
+UAE North, `70c3bd8a-cb9d-4177-9cad-748e3866abe2`, was submitted on
+2026-10-16 at 07:05:56 UTC and reached `Failed` with
+`ResourceNotAvailableForOffer`; it was not left awaiting review. The latest
+read-only checks of UAE North, Southeast Asia, Austria East, Central India,
+and Malaysia West each returned Total Regional vCPUs limit/usage/headroom
+`6/0/6`, but `0/0/0` for each checked Dpsv6, DPSv5, DPLSv5, and Dpldsv6
+family. A read-only Support-ticket API request returned `Forbidden`. No VM
+was created, no paid-plan upgrade was made, and no dedicated-host T9 or W2
+performance measurement was run. The historical forced-`io_uring` Linux CI
+result remains correctness evidence only. Retain the kit for a qualifying
+host; do not substitute a burstable or fewer-than-four-core VM.

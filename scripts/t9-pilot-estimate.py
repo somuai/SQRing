@@ -48,7 +48,7 @@ def estimate(elapsed_seconds, hourly_price_usd, credit_balance_usd, max_hours):
             if ceiling > balance * Decimal("0.10") else None,
         "full_t9_total_duration": "unknown: Redis A/A, sweep, profiling, HNSW, and setup unmeasured",
         "qualification": "planning extrapolation only; pilot is not publishable or preregistered evidence",
-        "assumption": "linear scaling by measured call count; fixed per-trial overhead is not separated; EBS, public IPv4, transfer, and tax are excluded",
+        "assumption": "linear scaling by measured call count; fixed per-trial overhead is not separated; disk, public IP, transfer, and tax are excluded",
     }
 
 
@@ -65,7 +65,7 @@ def main(root, elapsed_seconds, hourly_price_usd, credit_balance_usd, max_hours)
     result["platform"] = platform
     (root / "pilot-estimate.json").write_text(json.dumps(result, indent=2) + "\n")
     print(f"Max-hours compute cost: USD {result['max_hours_compute_cost_usd']:.4f} "
-          f"({max_hours} h × USD {hourly_price_usd}/h); excludes setup before runner and other AWS charges")
+          f"({max_hours} h × USD {hourly_price_usd}/h); excludes setup before runner and other provider charges")
     if result["credit_warning"]:
         print(f"WARNING: {result['credit_warning']}")
     print(json.dumps(result, indent=2))

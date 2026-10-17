@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# Qualified AWS Ubuntu VM only. Keeps every raw trial and profiler failure.
+# Qualified AWS or Azure Ubuntu VM. Keeps every raw trial and profiler failure.
 set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-out=${1:?usage: t9-run.sh OUTPUT_DIRECTORY --max-hours HOURS --stage-budgets JSON --credit-balance USD [--pilot] [--allow-noisy]}
+out=${1:?usage: t9-run.sh OUTPUT_DIRECTORY --max-hours HOURS --stage-budgets JSON --credit-balance USD [--pilot | --pilot-receipt PILOT_DIRECTORY] [--allow-noisy]}
 shift
 mode=full
 allow_noisy=false
 max_hours=
 stage_budgets=
 credit_balance=
+pilot_receipt=
 while (( $# )); do
   case "$1" in
     --pilot) mode=pilot ;;
     --allow-noisy) allow_noisy=true ;;
-    --max-hours|--stage-budgets|--credit-balance)
+    --max-hours|--stage-budgets|--credit-balance|--pilot-receipt)
       option=$1
       shift
       (( $# )) || { echo "Missing value for $option" >&2; exit 2; }
@@ -21,6 +22,7 @@ while (( $# )); do
         --max-hours) max_hours=$1 ;;
         --stage-budgets) stage_budgets=$1 ;;
         --credit-balance) credit_balance=$1 ;;
+        --pilot-receipt) pilot_receipt=$1 ;;
       esac ;;
     *) echo "Unknown T9 option: $1" >&2; exit 2 ;;
   esac
@@ -34,6 +36,15 @@ stage_budgets=$(realpath -- "$stage_budgets")
 if [[ "$mode" == pilot && "$allow_noisy" == true ]]; then
   echo '--allow-noisy has no effect in pilot mode.' >&2; exit 2
 fi
+if [[ "$mode" == pilot && -n "$pilot_receipt" ]]; then
+  echo '--pilot-receipt is only for a full run.' >&2; exit 2
+fi
+if [[ "$mode" == full ]]; then
+  [[ -n "$pilot_receipt" && -f "$pilot_receipt/pilot-estimate.json" ]] || {
+    echo 'Full T9 requires --pilot-receipt DIRECTORY from a completed pilot on this host.' >&2; exit 2;
+  }
+  pilot_receipt=$(realpath -- "$pilot_receipt/pilot-estimate.json")
+fi
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd)
 [[ -z "$(find "$out" -mindepth 1 -maxdepth 1 -print -quit)" ]] || {
@@ -42,8 +53,11 @@ out=$(cd -- "$out" && pwd)
 for key in T9_PROVIDER T9_INSTANCE_TYPE T9_REGION T9_TENANCY T9_HOURLY_PRICE_USD; do
   [[ -n "${!key:-}" ]] || { echo "Set $key for the platform manifest." >&2; exit 2; }
 done
-[[ "$T9_PROVIDER" == aws && "$T9_TENANCY" == shared ]] || {
-  echo 'This T9 variant requires T9_PROVIDER=aws and T9_TENANCY=shared.' >&2; exit 2;
+[[ -z "${CARGO_TARGET_DIR:-}" ]] || {
+  echo 'Unset CARGO_TARGET_DIR: per-stage build disk floor assumes the repository target/ directory.' >&2; exit 2;
+}
+[[ "$T9_TENANCY" == shared && ( "$T9_PROVIDER" == aws || "$T9_PROVIDER" == azure ) ]] || {
+  echo 'T9 requires provider aws or azure and shared tenancy.' >&2; exit 2;
 }
 max_seconds=$(python3 - "$max_hours" "$credit_balance" <<'PY'
 import decimal, os
@@ -59,7 +73,7 @@ if not all(v.is_finite() and v > 0 for v in (price, hours, balance)):
 if hours * price >= balance:
     raise SystemExit('Runner compute ceiling reaches reported credit balance; refuse to start')
 if hours * price > balance * decimal.Decimal('0.10'):
-    print('WARNING: runner compute ceiling exceeds 10% of reported credits; other AWS charges excluded', file=sys.stderr)
+    print('WARNING: runner compute ceiling exceeds 10% of reported credits; disk, network and other charges excluded', file=sys.stderr)
 seconds = int((hours * 3600).to_integral_value(rounding=decimal.ROUND_FLOOR))
 if seconds < 60:
     raise SystemExit('--max-hours must allow at least 60 seconds')
@@ -68,20 +82,48 @@ PY
 )
 run_started=$(date +%s)
 run_deadline=$((run_started + max_seconds))
-shutdown_file="$HOME/.sqring-t9-shutdown-deadline-epoch"
-shutdown_boot_file="$HOME/.sqring-t9-shutdown-boot-id"
-[[ -r "$shutdown_file" ]] || {
-  echo "Missing shutdown timer record: $shutdown_file. Run scripts/start-bench-timer.sh first." >&2; exit 2;
-}
-[[ -r "$shutdown_boot_file" && "$(<"$shutdown_boot_file")" == "$(< /proc/sys/kernel/random/boot_id)" ]] || {
-  echo 'Shutdown timer was not armed during this boot; re-arm it before T9.' >&2; exit 2;
-}
-shutdown_epoch=$(<"$shutdown_file")
-[[ "$shutdown_epoch" =~ ^[0-9]+$ ]] || { echo 'Invalid shutdown timer epoch.' >&2; exit 2; }
+if [[ "$T9_PROVIDER" == aws ]]; then
+  shutdown_guard=ec2-instance-initiated-terminate-timer
+  shutdown_file="$HOME/.sqring-t9-shutdown-deadline-epoch"
+  shutdown_boot_file="$HOME/.sqring-t9-shutdown-boot-id"
+  [[ -r "$shutdown_file" ]] || {
+    echo "Missing shutdown timer record: $shutdown_file. Run scripts/start-bench-timer.sh first." >&2; exit 2;
+  }
+  [[ -r "$shutdown_boot_file" && "$(<"$shutdown_boot_file")" == "$(< /proc/sys/kernel/random/boot_id)" ]] || {
+    echo 'Shutdown timer was not armed during this boot; re-arm it before T9.' >&2; exit 2;
+  }
+  shutdown_epoch=$(<"$shutdown_file")
+else
+  shutdown_guard=azure-portal-autoshutdown-operator-attested
+  [[ "${T9_AZURE_AUTOSHUTDOWN_CONFIRMED:-}" == 1 ]] || {
+    echo 'Azure Auto-shutdown must be verified in the portal before T9.' >&2; exit 2;
+  }
+  shutdown_epoch=${T9_AZURE_AUTOSHUTDOWN_EPOCH:-}
+fi
+[[ "$shutdown_epoch" =~ ^[0-9]+$ ]] || { echo 'Invalid shutdown deadline epoch.' >&2; exit 2; }
 reserve_seconds=1800
 safe_shutdown_deadline=$((shutdown_epoch - reserve_seconds))
 if (( safe_shutdown_deadline <= run_started )); then
-  echo 'Less than 30 minutes remain before OS shutdown; refusing to start.' >&2; exit 2
+  echo 'Less than 30 minutes remain before host shutdown deadline; refusing to start.' >&2; exit 2
+fi
+if [[ "$T9_PROVIDER" == azure ]] && (( shutdown_epoch > run_started + 86400 )); then
+  echo 'Azure Auto-shutdown deadline is more than 24 hours away; refuse unbounded operator attestation.' >&2; exit 2
+fi
+if [[ "$mode" == full ]]; then
+  python3 - "$pilot_receipt" "$repo" "$T9_PROVIDER" "$T9_INSTANCE_TYPE" "$T9_REGION" "$T9_TENANCY" <<'PY'
+import json, pathlib, subprocess, sys
+receipt = json.loads(pathlib.Path(sys.argv[1]).read_text())
+platform = receipt.get('platform', {})
+checks = {'provider': sys.argv[3], 'instance_type': sys.argv[4],
+          'region': sys.argv[5], 'tenancy': sys.argv[6],
+          'git_sha': subprocess.check_output(['git', '-C', sys.argv[2], 'rev-parse', 'HEAD'], text=True).strip(),
+          'boot_id': pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()}
+for key, expected in checks.items():
+    if platform.get(key) != expected:
+        raise SystemExit(f'Pilot receipt {key} mismatch: full run must use the same source and VM boot')
+if receipt.get('qualification') != 'planning extrapolation only; pilot is not publishable or preregistered evidence':
+    raise SystemExit('Pilot receipt is incomplete or not a T9 pilot')
+PY
 fi
 if (( safe_shutdown_deadline < run_deadline )); then
   run_deadline=$safe_shutdown_deadline
@@ -101,6 +143,7 @@ begin_stage() {
     echo "Refusing stage $name: allocated ${minutes}m exceeds remaining $((run_deadline - now))s under --max-hours." >&2
     exit 2
   fi
+  bash "$repo/scripts/t9-stage-disk.sh" "$name" "$repo" "$out" | tee "$out/disk-$name.txt"
   stage_name=$name
   stage_started=$now
   stage_deadline=$((now + projection))
@@ -114,6 +157,7 @@ bounded() {
 archive_stage() {
   local name=$1 entry base dir="$out/stages/$1"
   shift
+  set -- "disk-$name.txt" "$@"
   mkdir -p -- "$dir"
   for entry in "$@"; do
     [[ -e "$out/$entry" || -L "$out/$entry" ]] || continue
@@ -172,8 +216,9 @@ data = {"schema_version": 1, "provider": os.environ["T9_PROVIDER"],
         "instance_type": os.environ["T9_INSTANCE_TYPE"],
         "region": os.environ["T9_REGION"], "tenancy": os.environ["T9_TENANCY"],
         "hourly_price_usd": os.environ["T9_HOURLY_PRICE_USD"],
-        "condition_label": "cloud VM, shared host",
+        "condition_label": "Azure VM, shared host" if os.environ["T9_PROVIDER"] == "azure" else "cloud VM, shared host",
         "vcpus_available": len(os.sched_getaffinity(0)), "kernel": platform.release(),
+        "boot_id": read("/proc/sys/kernel/random/boot_id"),
         "architecture": platform.machine(), "cpu_model": cmd("lscpu", "-J"),
         "governor": os.environ["T9_GOVERNOR_STATUS"],
         "perf_events_available": os.environ["T9_PERF_EVENTS"].split(",") if os.environ["T9_PERF_EVENTS"] else [],
@@ -194,9 +239,15 @@ open(sys.argv[1], "w").write(json.dumps(data, indent=2) + "\n")
 PY
 jq --argjson max_hours "$max_hours" --arg credit_balance_usd "$credit_balance" \
   --argjson shutdown_epoch "$shutdown_epoch" --argjson runner_deadline_epoch "$run_deadline" \
+  --arg shutdown_guard "$shutdown_guard" \
+  --arg pilot_receipt_sha256 "$(if [[ "$mode" == full ]]; then sha256sum "$pilot_receipt" | awk '{print $1}'; fi)" \
   --arg stage_budget_sha256 "$(sha256sum "$stage_budgets" | awk '{print $1}')" \
   '. + {max_hours:$max_hours,operator_reported_credit_balance_usd:$credit_balance_usd,
-         shutdown_epoch:$shutdown_epoch,runner_deadline_epoch:$runner_deadline_epoch,
+         shutdown_epoch:$shutdown_epoch,shutdown_guard:$shutdown_guard,
+         shutdown_deadline_checked_by_runner:true,
+         provider_shutdown_policy_verified_by_runner:false,
+         pilot_receipt_sha256:(if $pilot_receipt_sha256 == "" then null else $pilot_receipt_sha256 end),
+         runner_deadline_epoch:$runner_deadline_epoch,
          stage_budget_sha256:$stage_budget_sha256}' "$out/platform.json" >"$out/platform.json.tmp"
 mv -- "$out/platform.json.tmp" "$out/platform.json"
 

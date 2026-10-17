@@ -19,7 +19,7 @@ sudo apt-get update
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
   build-essential cmake clang pkg-config curl ca-certificates redis-server \
   strace linux-tools-common linux-tools-generic jq git nodejs npm python3 \
-  util-linux
+  util-linux tmux
 # Kernel-specific tools may not exist for a provider kernel; the preflight
 # checks the actual perf executable and usable counters separately.
 sudo apt-get install -y "linux-tools-$(uname -r)" || true

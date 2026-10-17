@@ -1,5 +1,18 @@
 # T9 Linux diagnostic design
 
+## Read-only Azure quota gate (2026-10-16)
+
+The T9 VM must not be created from SKU visibility alone. A read-only regional
+usage query checks five policy-allowed regions for both Total Regional vCPUs
+and the relevant Arm family quotas. Azure CLI may serialize usage and limits
+as strings, so the parser converts explicit decimal integers before computing
+headroom. A missing row, missing value, or non-numeric value fails closed and
+prints the raw offending value. A saved sample exercises both string-typed
+numbers and the missing-field failure before any live result is trusted.
+This gate changes no pre-registered workload or threshold. Rejected
+alternatives: treating absent values as zero (could conceal an API problem)
+and relying on the portal's adjustable flag (not an actual grant).
+
 Status: harness preparation only. No T9 result exists until a qualified Linux
 host runs the scripts and its raw artifacts are reviewed.
 
@@ -12,10 +25,12 @@ RESP2 sweep with the same SQRing `io_uring` and Tokio/epoll clients; profiling;
 and a 10,000-record HNSW recall sweep. Changes here instrument the benchmark,
 not the gateway, memory store, RESP client, or production HNSW defaults. Do not
 use macOS or a shared CI runner to substitute for the qualified VM.
-The operator selected EC2 `c7g.xlarge` in `eu-north-1`: four Graviton3
+The initial host plan selected EC2 `c7g.xlarge` in `eu-north-1`: four Graviton3
 cores with one hardware thread per core in a **shared-tenancy cloud VM**,
 not an exclusive Dedicated Host. Since virtualization can still add host
 noise, the unchanged A/A CV gate qualifies the instance or stops T9.
+Azure D4ps is a conditional alternative only if the student's subscription
+actually permits the size and the same preflight passes on that VM.
 
 The HNSW sweep has two separate input conditions with identical predeclared
 parameter tuples and exact-cosine recall@10 scoring. The original synthetic
@@ -28,8 +43,51 @@ copy the cache or any dataset-derived vectors into Git. This diagnostic uses
 cached vectors as a geometric workload, not LongMemEval/LoCoMo labels or a
 retrieval-quality estimate. It cannot replace W3's pre-registered evaluation.
 
+## Mac-only recall check (2026-10-15)
+
+While a qualifying Linux host is unavailable, run the same fixed HNSW parameter
+grid locally for **recall only**. An explicit `--exploratory-local` mode omits
+build and query timings from its artifact and labels the macOS condition. The
+Linux T9 invocation and four-core preflight remain unchanged. This check can
+validate the exact-cosine oracle and inspect geometric recall on both inputs;
+it cannot establish QPS, latency, A/A noise, an `io_uring`/epoll comparison,
+or a production tuning decision. Rejected alternatives: weakening the Linux
+preflight (would mislabel evidence) and publishing Mac timing columns (would
+invite an invalid cross-platform performance comparison).
+
 T9 is exploratory. It does not amend any registered hypothesis or threshold.
 If it motivates a fix, re-measure that fix under the original conditions.
+
+## Azure adapter and stage disk guard (2026-10-15)
+
+The existing T9 runner is AWS-only because its deadline assumes EC2
+instance-initiated shutdown with Terminate behavior. An Azure guest shutdown
+does not provide the same billing guard. Keep the benchmark stages and gates
+in one runner, but select a provider-specific deadline source: the existing
+EC2 timer/boot-ID record for AWS, or an operator-attested Azure portal
+Auto-shutdown deadline. For Azure, reject a missing, expired, or implausibly
+distant deadline; cap each stage at the earlier of `--max-hours` and 30 minutes
+before that deadline. Record the guard type and deadline in the manifest.
+The operator must verify Auto-shutdown in the portal, set a local reminder
+to pull results, and delete the resource group afterward. These manual
+attestations cannot prove the portal schedule is active; the VM and all
+cost-control details remain unverified until the operator inspects a real
+Azure VM. Never call an AWS API or invoke an OS shutdown in the Azure path.
+
+Replace the coarse 20-GiB preflight disk check with per-stage free-space
+floors on the actual build and output filesystems, checked immediately before
+the stage begins. Preserve a 20-GiB combined floor for `prepare` when those
+filesystems are shared; later stages have their own smaller, freshly checked
+floors rather than inheriting a stale once-per-run check. The floors are
+conservative planning allowances, **not**
+measurements of stage output size or a guarantee the stage will fit. Keep
+the same CPU/kernel/driver/governor checks, the A/A CV hard gate, stage time
+budgets, and raw-stage archiving. If a stage exceeds its disk allowance at
+runtime, preserve partial artifacts and fail closed. A clean Azure pilot must
+precede a full run; the pilot is not publishable evidence. Rejected
+alternatives: spoofing `T9_PROVIDER=aws` on Azure (false provenance and unsafe
+shutdown assumption), a blanket 20-GiB gate at preflight (cannot distinguish
+stage needs), and silently deleting prior raw output to make space.
 
 ## Credit and interruption guard (2026-10-14)
 
@@ -85,7 +143,7 @@ available. Do not relabel depth-one results as batching or open-loop capacity.
 
 ## Artifact requirements and interpretation
 
-Every JSON output records AWS provider, instance type, Region, shared tenancy,
+Every JSON output records provider (AWS or Azure), instance type, Region, shared tenancy,
 the operator-supplied hourly USD compute quote, and the label `cloud VM,
 shared host`, together with
 vCPU count, kernel/architecture/CPU model, governor, turbo control availability,

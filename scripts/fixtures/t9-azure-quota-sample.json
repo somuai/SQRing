@@ -1,0 +1,12 @@
+{
+  "valid": [
+    {"name": {"localizedValue": "Total Regional vCPUs"}, "limit": "6", "currentValue": "2"},
+    {"name": {"localizedValue": "Standard Dpsv6 Family vCPUs"}, "limit": "4", "currentValue": "0"},
+    {"name": {"localizedValue": "Standard DPSv5 Family vCPUs"}, "limit": "0", "currentValue": "0"},
+    {"name": {"localizedValue": "Standard Dplsv5 Family vCPUs"}, "limit": "0", "currentValue": "0"},
+    {"name": {"localizedValue": "Standard Dpldsv6 Family vCPUs"}, "limit": "0", "currentValue": "0"}
+  ],
+  "missing": [
+    {"name": {"localizedValue": "Total Regional vCPUs"}, "limit": "6"}
+  ]
+}

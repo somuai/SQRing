@@ -16,34 +16,22 @@ if [[ ! -r /proc/sys/kernel/io_uring_disabled ]] || [[ "$(cat /proc/sys/kernel/i
   echo 'io_uring is disabled or restricted; no fallback permitted.' >&2; exit 2
 fi
 if (( $(nproc) < 4 )); then echo 'At least four available CPUs are required.' >&2; exit 2; fi
-threads_per_core=$(lscpu -p=CPU,CORE,SOCKET | awk -F, '!/^#/ {key=$2 ":" $3; count[key]++} END {max=0; for (key in count) if (count[key]>max) max=count[key]; print max+0}')
-if [[ "$threads_per_core" != 1 ]]; then
-  echo "T9 needs one hardware thread per core; lscpu shows $threads_per_core." >&2; exit 2
+memory_kib=$(awk '$1=="MemTotal:" {print $2}' /proc/meminfo)
+if [[ ! "$memory_kib" =~ ^[0-9]+$ ]] || (( memory_kib < 8 * 1024 * 1024 )); then
+  echo "T9 requires at least 8 GiB physical RAM; MemTotal=${memory_kib:-missing} KiB." >&2; exit 2
 fi
+threads_per_core=$(lscpu -p=CPU,CORE,SOCKET | awk -F, '!/^#/ {key=$2 ":" $3; count[key]++} END {max=0; for (key in count) if (count[key]>max) max=count[key]; print max+0}')
+# SMT siblings are acceptable on bare metal only when the four pinned CPUs
+# below are from four distinct (socket, core) pairs. Do not count vCPUs alone.
 if (( $(ulimit -n) < 4096 )); then
   echo 'Raise the open-file limit to at least 4096 for the 1000-connection A/A row.' >&2; exit 2
 fi
-free_kib=$(df -Pk . | awk 'END {print $4}')
-if (( free_kib < 20 * 1024 * 1024 )); then
-  echo 'At least 20 GiB free is required for build products and complete raw A/A logs.' >&2; exit 2
-fi
+# Disk is checked on the actual build/output filesystems before every stage.
+# A whole-run 20-GiB check here would reject a host without identifying the
+# stage that needs space; scripts/t9-stage-disk.sh records each stage floor.
 for tool in cargo rustc redis-server redis-cli strace perf flamegraph taskset python3 jq lscpu; do
   command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
 done
-governor_files=(/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor)
-T9_GOVERNOR_STATUS=unavailable
-if [[ -e "${governor_files[0]}" ]]; then
-  sudo -n true || { echo 'Passwordless sudo is needed to set the governor.' >&2; exit 2; }
-  for file in "${governor_files[@]}"; do
-    echo performance | sudo tee "$file" >/dev/null || { echo "Cannot set $file" >&2; exit 2; }
-    [[ "$(cat "$file")" == performance ]] || { echo "Governor did not hold at $file" >&2; exit 2; }
-  done
-  T9_GOVERNOR_STATUS=performance
-else
-  echo 'CPU governor controls unavailable in this VM; recording limitation and relying on A/A noise gate.' >&2
-fi
-export T9_GOVERNOR_STATUS
-
 cpu_assignment=$(python3 - <<'PY'
 import os, subprocess
 allowed = os.sched_getaffinity(0)
@@ -64,8 +52,44 @@ PY
 read -r T9_REDIS_CPU T9_DRIVER_CPU T9_LOAD_CPU T9_UPSTREAM_CPU <<<"$cpu_assignment"
 export T9_REDIS_CPU T9_DRIVER_CPU T9_LOAD_CPU T9_UPSTREAM_CPU
 printf 'Pinned physical-core CPUs: Redis=%s driver=%s load-generator=%s upstream=%s\n' "$T9_REDIS_CPU" "$T9_DRIVER_CPU" "$T9_LOAD_CPU" "$T9_UPSTREAM_CPU"
+python3 - "$T9_REDIS_CPU" "$T9_DRIVER_CPU" "$T9_LOAD_CPU" "$T9_UPSTREAM_CPU" <<'PY'
+import pathlib, sys
+pins = {int(value) for value in sys.argv[1:]}
+def expand(value):
+    result = set()
+    for chunk in value.strip().split(','):
+        if '-' in chunk:
+            start, end = map(int, chunk.split('-', 1)); result.update(range(start, end + 1))
+        else:
+            result.add(int(chunk))
+    return result
+online = set()
+for pin in sorted(pins):
+    path = pathlib.Path(f'/sys/devices/system/cpu/cpu{pin}/topology/thread_siblings_list')
+    for sibling in expand(path.read_text()) - pins:
+        state = pathlib.Path(f'/sys/devices/system/cpu/cpu{sibling}/online')
+        if not state.exists() or state.read_text().strip() != '0':
+            online.add(sibling)
+if online:
+    raise SystemExit('Pinned cores have online SMT siblings: ' + ','.join(map(str, sorted(online))) +
+                     '. Human-approved offlining or proven exclusive isolation is required before T9.')
+print('Pinned-core SMT siblings: none online (sysfs verified).')
+PY
+governor_files=(/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor)
+T9_GOVERNOR_STATUS=unavailable
+if [[ -e "${governor_files[0]}" ]]; then
+  sudo -n true || { echo 'Passwordless sudo is needed to set the governor.' >&2; exit 2; }
+  for file in "${governor_files[@]}"; do
+    echo performance | sudo tee "$file" >/dev/null || { echo "Cannot set $file" >&2; exit 2; }
+    [[ "$(cat "$file")" == performance ]] || { echo "Governor did not hold at $file" >&2; exit 2; }
+  done
+  T9_GOVERNOR_STATUS=performance
+else
+  echo 'CPU governor controls unavailable in this VM; recording limitation and relying on A/A noise gate.' >&2
+fi
+export T9_GOVERNOR_STATUS
 
-# Probe each event in this VM. Hardware PMU counters can be hidden by EC2;
+# Probe each event in this VM. Hardware PMU counters can be hidden by a cloud hypervisor;
 # profiling then degrades to available software events and strace.
 perf_events=()
 for event in task-clock cpu-clock context-switches cpu-migrations cycles instructions; do

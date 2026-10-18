@@ -1,0 +1,137 @@
+{
+  "source": "local Codex 0.147.0 fixture probe",
+  "files": [
+    {
+      "name": "after-s3-codex-protocol.jsonl",
+      "source_sha256": "9bb124f4fb4cdb9941acfa1f76bea6f96fd31e6ba9062b940166cefab3b27b49",
+      "redacted_sha256": "c23ca301adf0e5cd3822f0712637aa681ea58acc21692fbee2e43a7ca756452b",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 2,
+        "uuid_or_session_identifier": 6,
+        "sensitive_field": 5
+      }
+    },
+    {
+      "name": "transcript.jsonl",
+      "source_sha256": "4379e2ec947b357e38c23936563859f9ec1b8d206deebd16b4a8547537ade135",
+      "redacted_sha256": "88538dca6f178d67bbac14ef3def0bf6919e2018184ca479fbebccf0719f9526",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 2,
+        "uuid_or_session_identifier": 6,
+        "sensitive_field": 6
+      }
+    },
+    {
+      "name": "transcript2.jsonl",
+      "source_sha256": "dd797d29676a40b356c1d7a5ee6067cd77ace9664e9089e126918680fbc83dd5",
+      "redacted_sha256": "166106ab932eb8949d4a934bc182a2f9b27daf3cbdf67e321b27a432fe2fc10f",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 1,
+        "uuid_or_session_identifier": 3,
+        "sensitive_field": 4
+      }
+    },
+    {
+      "name": "upstream-direct-protocol.jsonl",
+      "source_sha256": "94223677a617b91218d73c563b869e6332a7921abc17ae134b8e38bac0605a0a",
+      "redacted_sha256": "58860f7ade39e93fde1c4868cae4e816fb09908d58ebc8f8eed6afdab7a46d44",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 0,
+        "sensitive_field": 1
+      }
+    },
+    {
+      "name": "upstream-direct-process.txt",
+      "source_sha256": "42b9e5187f5990aca1f3242134e9fce38830ecfe535b958d0ee7f580e302527b",
+      "redacted_sha256": "42b9e5187f5990aca1f3242134e9fce38830ecfe535b958d0ee7f580e302527b",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 0,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "fresh-after-1-events.jsonl",
+      "source_sha256": "646de46c2ac897728470476a931c0c4d5fa865738586992fbcaa1262304dcf82",
+      "redacted_sha256": "dfc58083278bdbe1b39990f323177f7d7826391c5603fbe8b710be5f495d8233",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 5
+      }
+    },
+    {
+      "name": "fresh-after-1-final.txt",
+      "source_sha256": "6dfb224db2f6175c752bffa9fb79743ef1f2ea092ce1922649a3590aa8748a3e",
+      "redacted_sha256": "6dfb224db2f6175c752bffa9fb79743ef1f2ea092ce1922649a3590aa8748a3e",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 0,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "fresh-after-2-events.jsonl",
+      "source_sha256": "5ac6ec0347dec881a95cae9af16e2ccb3f754455028111540eccbda688d56269",
+      "redacted_sha256": "89e91bc071f5c7babf586349ddfb921c3c562c6e47993e1686386a465e928ae9",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 5
+      }
+    },
+    {
+      "name": "fresh-after-2-final.txt",
+      "source_sha256": "6dfb224db2f6175c752bffa9fb79743ef1f2ea092ce1922649a3590aa8748a3e",
+      "redacted_sha256": "6dfb224db2f6175c752bffa9fb79743ef1f2ea092ce1922649a3590aa8748a3e",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 0,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "fresh-after-3-events.jsonl",
+      "source_sha256": "26752b611a06f35658fef47c60d91d8ec0da8548bb0a9ed83bb664efc7599ef8",
+      "redacted_sha256": "9e1c27dd56cf3d448ebf0e318efcef8ee23cfb37b3c773d6ecfe56a31bb442a3",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 5
+      }
+    },
+    {
+      "name": "fresh-after-3-final.txt",
+      "source_sha256": "6dfb224db2f6175c752bffa9fb79743ef1f2ea092ce1922649a3590aa8748a3e",
+      "redacted_sha256": "6dfb224db2f6175c752bffa9fb79743ef1f2ea092ce1922649a3590aa8748a3e",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 0,
+        "sensitive_field": 0
+      }
+    }
+  ]
+}

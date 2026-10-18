@@ -133,10 +133,11 @@ Codex 0.147.0 did not receive `mutable` in its tool catalog, then called
 scripted S4 checks also passed: direct lists retained both tools, while the
 gateway's second listing omitted `mutable` and kept `stable` for both changes.
 
-The privacy-redacted copies of the protocol probes and three later fresh
-Codex AFTER sessions are under
-[`phase-d-live-codex-2026-10-16/`](phase-d-live-codex-2026-10-16/README.md).
-Each new session completed a memory write and an exact-marker retrieval.
-See its manifest for source/redacted SHA-256s and redaction counts. These
+The reviewed, redacted S3/S4 transcripts are in the
+[`s3-s4-review` set](phase-d-live-codex-2026-10-16/s3-s4-review/README.md).
+Raw protocol probes and three later fresh Codex AFTER captures are retained
+locally, not committed; their source/redacted SHA-256s and redaction counts
+are in the [hash manifest](phase-d-live-codex-2026-10-16/manifest.json).
+Each fresh session completed a memory write and an exact-marker retrieval. These
 functional checks do not turn the scripted S2 or incomplete live before/after
 comparison into a verified end-to-end result.

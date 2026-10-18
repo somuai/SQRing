@@ -1,0 +1,7 @@
+{"thread_id": "[REDACTED_UUID]", "type": "thread.started"}
+{"type": "turn.started"}
+{"item": {"id": "item_0", "text": "I\u2019ll inspect the available MCP tools for the rugpull server, then call each requested tool at most once if available.", "type": "agent_message"}, "type": "item.completed"}
+{"item": {"arguments": {}, "error": null, "id": "item_1", "result": null, "server": "rugpull", "status": "in_progress", "tool": "stable", "type": "mcp_tool_call"}, "type": "item.started"}
+{"item": {"arguments": {}, "error": null, "id": "item_1", "result": {"content": [{"text": "fixture", "type": "text"}], "structured_content": null}, "server": "rugpull", "status": "completed", "tool": "stable", "type": "mcp_tool_call"}, "type": "item.completed"}
+{"item": {"id": "item_2", "text": "Available requested tools:\n\n- `mutable`: unavailable; not called.\n- `stable`: available; called once with `{}`.\n\nExact result:\n\n```json\n{\"content\":[{\"type\":\"text\",\"text\":\"fixture\"}]}\n```", "type": "agent_message"}, "type": "item.completed"}
+{"type": "turn.completed", "usage": {"cache_write_input_tokens": 0, "cached_input_tokens": 91520, "input_tokens": 104203, "output_tokens": 494, "reasoning_output_tokens": 308}}

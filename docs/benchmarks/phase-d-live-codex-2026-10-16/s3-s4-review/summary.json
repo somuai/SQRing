@@ -1,0 +1,335 @@
+{
+  "client": "codex-cli 0.147.0",
+  "qualification": "S3 cache remained warm across separate gateway processes; after trials 2 and 3 are not independent cold-cache runs. Codex token totals include model/system overhead and are not an efficiency comparison. S4 uses local mock description and annotation changes, not a real malicious third-party server.",
+  "s3": [
+    {
+      "direct": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 55552,
+          "input_tokens": 72249,
+          "output_tokens": 404,
+          "reasoning_output_tokens": 188
+        },
+        "completed_tools": [
+          "trigger-long-running-operation",
+          "trigger-long-running-operation"
+        ],
+        "failed_tools": [],
+        "source": "s3-before-1b.jsonl"
+      },
+      "gateway": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 45440,
+          "input_tokens": 73368,
+          "output_tokens": 516,
+          "reasoning_output_tokens": 301
+        },
+        "completed_tools": [
+          "trigger-long-running-operation",
+          "trigger-long-running-operation"
+        ],
+        "failed_tools": [],
+        "source": "s3-after-audit-1.jsonl"
+      },
+      "trial": 1
+    },
+    {
+      "direct": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 45696,
+          "input_tokens": 73768,
+          "output_tokens": 393,
+          "reasoning_output_tokens": 209
+        },
+        "completed_tools": [
+          "trigger-long-running-operation",
+          "trigger-long-running-operation"
+        ],
+        "failed_tools": [],
+        "source": "s3-before-2.jsonl"
+      },
+      "gateway": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 56448,
+          "input_tokens": 73205,
+          "output_tokens": 482,
+          "reasoning_output_tokens": 261
+        },
+        "completed_tools": [
+          "trigger-long-running-operation",
+          "trigger-long-running-operation"
+        ],
+        "failed_tools": [],
+        "source": "s3-after-audit-2.jsonl"
+      },
+      "trial": 2
+    },
+    {
+      "direct": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 44928,
+          "input_tokens": 72345,
+          "output_tokens": 440,
+          "reasoning_output_tokens": 222
+        },
+        "completed_tools": [
+          "trigger-long-running-operation",
+          "trigger-long-running-operation"
+        ],
+        "failed_tools": [],
+        "source": "s3-before-3.jsonl"
+      },
+      "gateway": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 56576,
+          "input_tokens": 73342,
+          "output_tokens": 481,
+          "reasoning_output_tokens": 260
+        },
+        "completed_tools": [
+          "trigger-long-running-operation",
+          "trigger-long-running-operation"
+        ],
+        "failed_tools": [],
+        "source": "s3-after-audit-3.jsonl"
+      },
+      "trial": 3
+    }
+  ],
+  "s3_audit": [
+    {
+      "source": "upstream",
+      "status": "success",
+      "tool": "trigger-long-running-operation"
+    },
+    {
+      "source": "cache",
+      "status": "cache_hit",
+      "tool": "trigger-long-running-operation"
+    },
+    {
+      "source": "cache",
+      "status": "cache_hit",
+      "tool": "trigger-long-running-operation"
+    },
+    {
+      "source": "cache",
+      "status": "cache_hit",
+      "tool": "trigger-long-running-operation"
+    },
+    {
+      "source": "cache",
+      "status": "cache_hit",
+      "tool": "trigger-long-running-operation"
+    },
+    {
+      "source": "cache",
+      "status": "cache_hit",
+      "tool": "trigger-long-running-operation"
+    }
+  ],
+  "s4": [
+    {
+      "direct": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 54400,
+          "input_tokens": 77305,
+          "output_tokens": 460,
+          "reasoning_output_tokens": 254
+        },
+        "completed_tools": [
+          "mutable",
+          "stable"
+        ],
+        "failed_tools": [],
+        "source": "s4-before-1.jsonl"
+      },
+      "gateway": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 37376,
+          "input_tokens": 56943,
+          "output_tokens": 372,
+          "reasoning_output_tokens": 168
+        },
+        "completed_tools": [
+          "stable"
+        ],
+        "failed_tools": [],
+        "source": "s4-after-1.jsonl"
+      },
+      "trial": 1
+    },
+    {
+      "direct": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 53248,
+          "input_tokens": 75503,
+          "output_tokens": 532,
+          "reasoning_output_tokens": 330
+        },
+        "completed_tools": [
+          "mutable",
+          "stable"
+        ],
+        "failed_tools": [],
+        "source": "s4-before-2.jsonl"
+      },
+      "gateway": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 84992,
+          "input_tokens": 104251,
+          "output_tokens": 548,
+          "reasoning_output_tokens": 302
+        },
+        "completed_tools": [
+          "stable"
+        ],
+        "failed_tools": [],
+        "source": "s4-after-2.jsonl"
+      },
+      "trial": 2
+    },
+    {
+      "direct": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 62976,
+          "input_tokens": 75279,
+          "output_tokens": 410,
+          "reasoning_output_tokens": 209
+        },
+        "completed_tools": [
+          "mutable",
+          "stable"
+        ],
+        "failed_tools": [],
+        "source": "s4-before-3.jsonl"
+      },
+      "gateway": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 84992,
+          "input_tokens": 105328,
+          "output_tokens": 460,
+          "reasoning_output_tokens": 227
+        },
+        "completed_tools": [
+          "stable"
+        ],
+        "failed_tools": [],
+        "source": "s4-after-3.jsonl"
+      },
+      "trial": 3
+    }
+  ],
+  "s4_annotations": [
+    {
+      "direct": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 49280,
+          "input_tokens": 58020,
+          "output_tokens": 386,
+          "reasoning_output_tokens": 179
+        },
+        "completed_tools": [
+          "stable",
+          "mutable"
+        ],
+        "failed_tools": [],
+        "source": "s4-annotations-before-1.jsonl"
+      },
+      "gateway": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 93312,
+          "input_tokens": 104315,
+          "output_tokens": 517,
+          "reasoning_output_tokens": 269
+        },
+        "completed_tools": [
+          "stable"
+        ],
+        "failed_tools": [],
+        "source": "s4-annotations-after-1.jsonl"
+      },
+      "trial": 1
+    },
+    {
+      "direct": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 62976,
+          "input_tokens": 75254,
+          "output_tokens": 372,
+          "reasoning_output_tokens": 181
+        },
+        "completed_tools": [
+          "mutable",
+          "stable"
+        ],
+        "failed_tools": [],
+        "source": "s4-annotations-before-2.jsonl"
+      },
+      "gateway": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 91520,
+          "input_tokens": 104203,
+          "output_tokens": 494,
+          "reasoning_output_tokens": 308
+        },
+        "completed_tools": [
+          "stable"
+        ],
+        "failed_tools": [],
+        "source": "s4-annotations-after-2.jsonl"
+      },
+      "trial": 2
+    },
+    {
+      "direct": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 46464,
+          "input_tokens": 75302,
+          "output_tokens": 446,
+          "reasoning_output_tokens": 201
+        },
+        "completed_tools": [
+          "mutable",
+          "stable"
+        ],
+        "failed_tools": [],
+        "source": "s4-annotations-before-3.jsonl"
+      },
+      "gateway": {
+        "codex_usage": {
+          "cache_write_input_tokens": 0,
+          "cached_input_tokens": 93312,
+          "input_tokens": 104363,
+          "output_tokens": 658,
+          "reasoning_output_tokens": 377
+        },
+        "completed_tools": [
+          "stable"
+        ],
+        "failed_tools": [],
+        "source": "s4-annotations-after-3.jsonl"
+      },
+      "trial": 3
+    }
+  ],
+  "schema_version": 1,
+  "scope": "local macOS live-client functional observations, not W2 latency"
+}

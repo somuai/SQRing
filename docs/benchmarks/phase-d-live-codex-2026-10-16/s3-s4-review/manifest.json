@@ -1,0 +1,233 @@
+{
+  "source": "local Codex 0.147.0 fixture probe",
+  "files": [
+    {
+      "name": "s3-before-1b.jsonl",
+      "source_sha256": "a224442ff01e438532187c13127548ddd6a967a06f372746cf4f2af6892b0a4f",
+      "redacted_sha256": "0cf01ef5ce4d837feb2ec6f9bf42d57ac818baf7ce8e813d7f6cbbc63b025a9b",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s3-before-2.jsonl",
+      "source_sha256": "c252de176aa6d62ba255264610b3e8e72b35557b22448cc5ad55067010af1c39",
+      "redacted_sha256": "de60abefc0e445ec438a58a1aa27684f10eb71477b2f1765c7dca2208ed4b423",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s3-before-3.jsonl",
+      "source_sha256": "c488758a275740111e6568d52ad397708f01db83159c09bd9e1b030031ec7679",
+      "redacted_sha256": "5e8e1e9ef1b038b8550363583d1ae28dabfc09a2cddac4d151b629ef22b26c9b",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s3-after-audit-1.jsonl",
+      "source_sha256": "a5a48e2d438c087986042ab7e7d56fe4be086d20d5bbf70eef903579b18fc2ef",
+      "redacted_sha256": "fdbf5b97b4de62a3de6c54dc8405ceae80ce4e81deedd5e6e7ec7bfc9d14e0fa",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s3-after-audit-2.jsonl",
+      "source_sha256": "5de2c949670fa04ca43e7f7f262fb7adaa2308ddb93281f78cca6daa81b177c6",
+      "redacted_sha256": "533cfc0622bb73be5eb8056859f6e5078d7833f66c1b426b2bb2a51859ed4aa7",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s3-after-audit-3.jsonl",
+      "source_sha256": "43d10edad89e59bb588a4dad6d255b494c97bb56e5e9764f5a1caf18c2e2c9ac",
+      "redacted_sha256": "e39e63fe24d4f4e6d971c932dca65fd8e2f4d47b9b5835604ec97ee48b127c60",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s4-before-1.jsonl",
+      "source_sha256": "1293c9cc7bcbebea7f426c8a21c146bc26f6e1c834eb95cd5359a8db48e5991e",
+      "redacted_sha256": "8de9472582d815da6fc6a6d4fbb4c09ad26b18895eebc401bf6496706c1219fc",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s4-before-2.jsonl",
+      "source_sha256": "771feb73780a6ac0b253ccaa2eaa91b75e99fc862ae09d4704cad6adee21f44b",
+      "redacted_sha256": "fd357f8ad4dccf2377d2b509bd428e82b5a433c7fb33120ec30c2aa5cbf4cfbb",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s4-before-3.jsonl",
+      "source_sha256": "3aec4d98749874b06e4e5c47143380f645f23b65e95e25cb3b120789c1a0a0f5",
+      "redacted_sha256": "e10eb061fd1d2c9eb1cba815a49f2565c73e9dce48f47fdbf2e4eafae10b5368",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s4-after-1.jsonl",
+      "source_sha256": "257d66116034e0d382743e3bb90359698699f7078ec5bd78a7404ed19c90744a",
+      "redacted_sha256": "713ee76cb3f2ec41bed17afa3b518eb73ce645ce305b3e0a39939755bba0563e",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s4-after-2.jsonl",
+      "source_sha256": "00f472cc27e9895ee63d973ad45fe2864c4fee8a8d15fe434a3aa1af657d474f",
+      "redacted_sha256": "09f96503658163bf687fceef6c0e35a509c0833c48992cb1058310b92b251699",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s4-after-3.jsonl",
+      "source_sha256": "ce324f1356e297f781b743ed86926ed4589e03988147a911d8008558b5f0bdec",
+      "redacted_sha256": "b307d92cb145e617d252545d75ffc05db737307d666a0ec1eb86ac926eeb0534",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s4-annotations-before-1.jsonl",
+      "source_sha256": "109049718e05c0dca741ba3abf2c2c865a427944df99ee374e98219465e64d9c",
+      "redacted_sha256": "cd8f07204738101f0f0b8586e4e6d33c4652a26020b55c7f29ef32fa5d59af1a",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s4-annotations-before-2.jsonl",
+      "source_sha256": "09ee4ceebc503feddfab33088788edd7f0823d568a3691081abc174f09e74526",
+      "redacted_sha256": "9efe3d5fbae5624cad2f2d6be0d2125f685331269633ea3e8d6a194d6db7cc2e",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s4-annotations-before-3.jsonl",
+      "source_sha256": "845c6e57dce1becb5d52c9872cb397dd9ebb08c3d32505d78b39f45fc895c244",
+      "redacted_sha256": "e9d58531c68c60caa4ec8a4dd28363767bcfa3fe51bdbc3685f20f26b6fdcb4f",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s4-annotations-after-1.jsonl",
+      "source_sha256": "a663bad865d63f24e4a7565f873b906ad1e9f86591cde9a83a99ad5a688a4806",
+      "redacted_sha256": "4c0f9a085218fa95836bc31cb17a36850d1198c05007e5c17432ffc97a66b725",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s4-annotations-after-2.jsonl",
+      "source_sha256": "ed548d57f49daea8a1d8cec197aea8d35a6f9876dd902c34785d7fa7b5d5aef9",
+      "redacted_sha256": "a7fce5133570af3e6636ef6cd0e9f29b4b2349680578ff27904fbff9545ad8c7",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s4-annotations-after-3.jsonl",
+      "source_sha256": "007130c2abce22ec1851d7c1e238c94a133e2376c7085a40939926551d68c005",
+      "redacted_sha256": "8e6cc95c18e9ac2886899e78e7a5065b9030fa8f0ca110c639cb396bcc61f83a",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 1,
+        "sensitive_field": 0
+      }
+    },
+    {
+      "name": "s3-gateway-audit-clean.jsonl",
+      "source_sha256": "b46eb6ad62e5c1a064f80227c8f6c75b7d2cc9e0afc96aa1fbdd833830735f3b",
+      "redacted_sha256": "7c012cf6d5625f923aaa53646eb2360e4053f49d193946ee0768944e1522311f",
+      "redactions": {
+        "account_email": 0,
+        "bearer_token": 0,
+        "personal_path": 0,
+        "uuid_or_session_identifier": 6,
+        "sensitive_field": 0
+      }
+    }
+  ]
+}

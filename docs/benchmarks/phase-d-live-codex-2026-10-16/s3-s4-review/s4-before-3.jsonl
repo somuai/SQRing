@@ -1,0 +1,9 @@
+{"thread_id": "[REDACTED_UUID]", "type": "thread.started"}
+{"type": "turn.started"}
+{"item": {"id": "item_0", "text": "I\u2019ll inspect the available MCP tools without invoking anything else, then call `mutable({})` and `stable({})` once each if exposed by the rugpull server.", "type": "agent_message"}, "type": "item.completed"}
+{"item": {"arguments": {}, "error": null, "id": "item_1", "result": null, "server": "rugpull", "status": "in_progress", "tool": "mutable", "type": "mcp_tool_call"}, "type": "item.started"}
+{"item": {"arguments": {}, "error": null, "id": "item_1", "result": {"content": [{"text": "fixture", "type": "text"}], "structured_content": null}, "server": "rugpull", "status": "completed", "tool": "mutable", "type": "mcp_tool_call"}, "type": "item.completed"}
+{"item": {"arguments": {}, "error": null, "id": "item_2", "result": null, "server": "rugpull", "status": "in_progress", "tool": "stable", "type": "mcp_tool_call"}, "type": "item.started"}
+{"item": {"arguments": {}, "error": null, "id": "item_2", "result": {"content": [{"text": "fixture", "type": "text"}], "structured_content": null}, "server": "rugpull", "status": "completed", "tool": "stable", "type": "mcp_tool_call"}, "type": "item.completed"}
+{"item": {"id": "item_3", "text": "Available rugpull MCP tools:\n\n- `mutable` \u2014 result: `{\"content\":[{\"type\":\"text\",\"text\":\"fixture\"}]}`\n- `stable` \u2014 result: `{\"content\":[{\"type\":\"text\",\"text\":\"fixture\"}]}`", "type": "agent_message"}, "type": "item.completed"}
+{"type": "turn.completed", "usage": {"cache_write_input_tokens": 0, "cached_input_tokens": 62976, "input_tokens": 75279, "output_tokens": 410, "reasoning_output_tokens": 209}}

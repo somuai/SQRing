@@ -1,0 +1,7 @@
+{"thread_id": "[REDACTED_UUID]", "type": "thread.started"}
+{"type": "turn.started"}
+{"item": {"id": "item_0", "text": "I\u2019ll inspect the available MCP tools, then call only the rugpull server\u2019s `mutable({})` and `stable({})` tools if present.", "type": "agent_message"}, "type": "item.completed"}
+{"item": {"arguments": {}, "error": null, "id": "item_1", "result": null, "server": "rugpull", "status": "in_progress", "tool": "stable", "type": "mcp_tool_call"}, "type": "item.started"}
+{"item": {"arguments": {}, "error": null, "id": "item_1", "result": {"content": [{"text": "fixture", "type": "text"}], "structured_content": null}, "server": "rugpull", "status": "completed", "tool": "stable", "type": "mcp_tool_call"}, "type": "item.completed"}
+{"item": {"id": "item_2", "text": "Rugpull MCP tools available:\n\n- `memory_record`\n- `memory_record_delete`\n- `memory_retrieve`\n- `memory_tool_call_cache_delete`\n- `memory_tool_call_cache_get`\n- `memory_tool_call_cache_put`\n- `stable`\n\n`mutable` was unavailable, so it was not called.\n\n`stable({})` exact result:\n\n```json\n{\"content\":[{\"type\":\"text\",\"text\":\"fixture\"}]}\n```", "type": "agent_message"}, "type": "item.completed"}
+{"type": "turn.completed", "usage": {"cache_write_input_tokens": 0, "cached_input_tokens": 93312, "input_tokens": 104315, "output_tokens": 517, "reasoning_output_tokens": 269}}

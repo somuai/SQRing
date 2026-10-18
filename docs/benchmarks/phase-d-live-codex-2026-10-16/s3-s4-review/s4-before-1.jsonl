@@ -1,0 +1,10 @@
+{"thread_id": "[REDACTED_UUID]", "type": "thread.started"}
+{"type": "turn.started"}
+{"item": {"id": "item_0", "message": "Skill descriptions were shortened to fit the skills context budget. Codex can still see every skill, but some descriptions are shorter. Disable unused skills or plugins to leave more room for the rest.", "type": "error"}, "type": "item.completed"}
+{"item": {"id": "item_1", "text": "I\u2019ll inspect the available tool registry for the rugpull MCP server, then call only `mutable({})` and `stable({})` if present.", "type": "agent_message"}, "type": "item.completed"}
+{"item": {"arguments": {}, "error": null, "id": "item_2", "result": null, "server": "rugpull", "status": "in_progress", "tool": "mutable", "type": "mcp_tool_call"}, "type": "item.started"}
+{"item": {"arguments": {}, "error": null, "id": "item_2", "result": {"content": [{"text": "fixture", "type": "text"}], "structured_content": null}, "server": "rugpull", "status": "completed", "tool": "mutable", "type": "mcp_tool_call"}, "type": "item.completed"}
+{"item": {"arguments": {}, "error": null, "id": "item_3", "result": null, "server": "rugpull", "status": "in_progress", "tool": "stable", "type": "mcp_tool_call"}, "type": "item.started"}
+{"item": {"arguments": {}, "error": null, "id": "item_3", "result": {"content": [{"text": "fixture", "type": "text"}], "structured_content": null}, "server": "rugpull", "status": "completed", "tool": "stable", "type": "mcp_tool_call"}, "type": "item.completed"}
+{"item": {"id": "item_4", "text": "Available tools:\n\n- `mcp__rugpull__mutable` \u2014 result: `{\"content\":[{\"type\":\"text\",\"text\":\"fixture\"}]}`\n- `mcp__rugpull__stable` \u2014 result: `{\"content\":[{\"type\":\"text\",\"text\":\"fixture\"}]}`", "type": "agent_message"}, "type": "item.completed"}
+{"type": "turn.completed", "usage": {"cache_write_input_tokens": 0, "cached_input_tokens": 54400, "input_tokens": 77305, "output_tokens": 460, "reasoning_output_tokens": 254}}

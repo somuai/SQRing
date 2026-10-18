@@ -64,7 +64,7 @@ mod linux {
         }
         let mut samples = Vec::with_capacity(n * ops);
         for task in tasks {
-            samples.extend(task.await.map_err(|e| e.to_string())??);
+            samples.extend(task.await?);
         }
         let elapsed = started.elapsed().as_nanos() as u64;
         let summary = summarize(samples.clone(), elapsed).map_err(str::to_owned)?;

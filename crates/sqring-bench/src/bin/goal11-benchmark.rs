@@ -930,8 +930,10 @@ mod timing_tests {
     #[test]
     fn native_fixture_rolls_over_before_reaching_shard_record_capacity() {
         assert_eq!(AGENTS * NATIVE_RECORD_RETENTION_PER_AGENT, 96_000);
-        assert!(AGENTS * NATIVE_RECORD_RETENTION_PER_AGENT < NATIVE_MAX_TOTAL_RECORDS);
-        assert!(NORMAL_WARMUP + NORMAL_SAMPLES > NATIVE_MAX_TOTAL_RECORDS);
+        const {
+            assert!(AGENTS * NATIVE_RECORD_RETENTION_PER_AGENT < NATIVE_MAX_TOTAL_RECORDS);
+            assert!(NORMAL_WARMUP + NORMAL_SAMPLES > NATIVE_MAX_TOTAL_RECORDS);
+        }
 
         let mut store = MemoryStore::new_with_capacity_limits(
             MemoryStoreConfig {

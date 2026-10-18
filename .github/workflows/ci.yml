@@ -140,10 +140,24 @@ jobs:
         run: echo "macOS kqueue parity runs in the dedicated goal6-kqueue job"
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --all -- --check
-      - run: rustup component add llvm-tools-preview
+
+  memory-coverage:
+    name: sqring-memory 90% line coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - name: Disk before coverage
+        run: df -h / /tmp "$GITHUB_WORKSPACE"
       - run: cargo install cargo-llvm-cov --version 0.8.7 --locked
       - run: cargo llvm-cov clean --workspace
       - run: cargo llvm-cov --package sqring-memory --lib --summary-only --fail-under-lines 90
+      - name: Disk after coverage
+        if: always()
+        run: df -h / /tmp "$GITHUB_WORKSPACE"
 
   goal6-kqueue:
     name: Goal 6 kqueue parity

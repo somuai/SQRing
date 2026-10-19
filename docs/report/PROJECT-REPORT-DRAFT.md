@@ -115,8 +115,9 @@ not yet the final submission-commit run; Goal 12/13 closeout remains open.
 | Original | 0.388 ms | 1.259 ms | Queue depth and in-flight not recorded. | Server RSS 9,532→9,752 KiB; harness RSS 7,492→8,096 KiB; allocator gauges absent. [ledger: Goal 11 soak completed 900 measured seconds] |
 | `44e0812f` | 1.285 ms | 1.201 ms | In-flight gauge was 0 at every minute sample; queue depth not recorded. | Server RSS 9,972→10,120 KiB; harness RSS 7,924→10,248 KiB; allocator gauges absent. [ledger: A separate Goal 11 15-minute soak] |
 | `7b4d7f5` | 0.672 ms | 1.950 ms | In-flight gauge was 0 at every minute sample; queue depth not recorded. | Server RSS 9,828→10,112 KiB; harness RSS 8,076→10,592 KiB; allocator gauges absent. [ledger: A third Goal 11 15-minute soak] |
+| `f12a258` | 1.148 ms | 1.781 ms | In-flight gauge was 0 at every minute sample; queue depth not recorded. | Server RSS 9,852→10,096 KiB; harness RSS and allocator gauges are in the raw JSON. [ledger: A fourth Goal 11 15-minute soak] |
 
-These are three observations, not a stability claim. Two drift upward and one
+These are four observations, not a stability claim. Three drift upward and one
 does not; first windows also differ markedly across hosted runners. Hosted
 runner noise, SQRing accumulation, and harness effects remain competing
 hypotheses. Minute-sampled in-flight values cannot exclude short queues, and

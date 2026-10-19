@@ -110,31 +110,37 @@ performance or quality figures, if mentioned later, must be labelled
 
 The annotated tag [`submission-candidate-1`](https://github.com/somuai/SQRing/tree/submission-candidate-1)
 points at `224e326`. Both workflow conclusions above apply to that exact
-commit. Earlier failed runs remain part of the engineering history, but do
-not describe the current candidate status.
+commit; later commits are documentation only. Earlier failed runs remain part
+of the engineering history, but do not describe the current candidate status.
 
-| Goal 11 soak observation | First measured minute HTTP p99.9 | Last measured minute HTTP p99.9 | Sampled in-flight / queue-depth evidence | RSS and allocator evidence |
-|---|---:|---:|---|---|
-| Original | 0.388 ms | 1.259 ms | Queue depth and in-flight not recorded. | Server RSS 9,532→9,752 KiB; harness RSS 7,492→8,096 KiB; allocator gauges absent. [ledger: Goal 11 soak completed 900 measured seconds] |
-| `44e0812f` | 1.285 ms | 1.201 ms | In-flight gauge was 0 at every minute sample; queue depth not recorded. | Server RSS 9,972→10,120 KiB; harness RSS 7,924→10,248 KiB; allocator gauges absent. [ledger: A separate Goal 11 15-minute soak] |
-| `7b4d7f5` | 0.672 ms | 1.950 ms | In-flight gauge was 0 at every minute sample; queue depth not recorded. | Server RSS 9,828→10,112 KiB; harness RSS 8,076→10,592 KiB; allocator gauges absent. [ledger: A third Goal 11 15-minute soak] |
-| `f12a258` | 1.148 ms | 1.781 ms | In-flight gauge was 0 at every minute sample; queue depth not recorded. | Server RSS 9,852→10,096 KiB; harness RSS and allocator gauges are in the raw JSON. [ledger: A fourth Goal 11 15-minute soak] |
-| `224e326` | 0.822 ms | 1.547 ms | In-flight gauge was 0 at every minute sample; queue depth not recorded. | Server RSS 9,772→10,092 KiB; allocator gauges absent; server/harness RSS slopes 11.100/143.543 KiB/min. [ledger: A fifth Goal 11 15-minute soak] |
+| Goal 11 soak observation | First measured minute HTTP p99.9 | Last measured minute HTTP p99.9 | Last ÷ first | Sampled in-flight / queue-depth evidence | RSS and allocator evidence |
+|---|---:|---:|---:|---|---|
+| Original | 0.388 ms | 1.259 ms | 3.2× | Queue depth and in-flight not recorded. | Server RSS 9,532→9,752 KiB; harness RSS 7,492→8,096 KiB; allocator gauges absent. [ledger: Goal 11 soak completed 900 measured seconds] |
+| `44e0812f` | 1.285 ms | 1.201 ms | 0.9× | In-flight gauge was 0 at every minute sample; queue depth not recorded. | Server RSS 9,972→10,120 KiB; harness RSS 7,924→10,248 KiB; allocator gauges absent. [ledger: A separate Goal 11 15-minute soak] |
+| `7b4d7f5` | 0.672 ms | 1.950 ms | 2.9× | In-flight gauge was 0 at every minute sample; queue depth not recorded. | Server RSS 9,828→10,112 KiB; harness RSS 8,076→10,592 KiB; allocator gauges absent. [ledger: A third Goal 11 15-minute soak] |
+| `f12a258` | 1.148 ms | 1.781 ms | 1.6× | In-flight gauge was 0 at every minute sample; queue depth not recorded. | Server RSS 9,852→10,096 KiB; harness RSS and allocator gauges are in the raw JSON. [ledger: A fourth Goal 11 15-minute soak] |
+| `224e326` | 0.822 ms | 1.547 ms | 1.9× | In-flight gauge was 0 at every minute sample; queue depth not recorded. | Server RSS 9,772→9,988 KiB; allocator gauges absent; server/harness RSS slopes 11.100/143.543 KiB/min. [ledger: A fifth Goal 11 15-minute soak] |
 
 These are five observations, not a stability claim. Four drift upward and one
-does not; first windows also differ markedly across hosted runners. The fifth
-run's 1.882× ratio and +0.725 ms delta remain below the predeclared material
-drift rule (>2× and >1 ms absolute). Hosted
-runner noise, SQRing accumulation, and harness effects remain competing
-hypotheses. Minute-sampled in-flight values cannot exclude short queues, and
-RSS alone cannot attribute allocator fragmentation or histogram behavior.
+does not. Only one of five meets the registered 1.5× first-to-last ratio, but
+these 15-minute hosted-runner observations do not score W4: its gate requires a
+one-hour run on a dedicated Linux host. First windows range from 0.388 to
+1.285 ms while last windows range from 1.201 to 1.950 ms. That pattern suggests
+the first minute may vary more (for example, from warmup or runner conditions),
+but this is a hypothesis, not a finding. Server RSS changes by only a few
+hundred KiB in each run, evidence against a large memory leak in these runs but
+not proof against other accumulation. Hosted-runner noise, SQRing accumulation,
+and harness effects remain competing hypotheses. Minute-sampled in-flight
+values cannot exclude short queues, and RSS alone cannot attribute allocator
+fragmentation or histogram behavior.
 
 On 2026-10-17, a local compile-time-assertion repair cleared that Clippy
 failure. Full local fmt, build, workspace tests, strict Clippy, and the clean
 memory-library coverage gate then passed; line coverage was 95.66%.
 This is macOS validation of uncommitted changes, not a Linux CI conclusion
-or a reason to close Goals 12/13. The separate W3 evaluator needed a
-type-alias-only Clippy repair on the newer local source. [ledger: A 2026-10-17 local quality rerun passed fmt]
+or the basis for closing Goals 12/13; the later exact-commit CI evidence above
+is that basis. The separate W3 evaluator needed a type-alias-only Clippy repair
+on the newer local source. [ledger: A 2026-10-17 local quality rerun passed fmt]
 
 ## 5. Evaluation methodology — estimated 3–4 pages
 

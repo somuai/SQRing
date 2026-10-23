@@ -203,3 +203,48 @@ unstable; registered buffers, SQPOLL and zero-copy did not justify defaults.
   not score or replace the registered Linux-host gate, which remains pending,
   and cannot support an `io_uring`-versus-epoll performance claim. Do not run
   this exploratory condition before review of this dated amendment.
+- 2026-10-23: macOS exploratory A/A attempt 1 completed two repetitions,
+  each ten paired trials with 1,000 excluded warmups and 300,000 measured
+  calls per arm. CV across the twenty trial percentile values was, in
+  p50/p95/p99/p99.9 order: direct 1.13%/0.73%/3.10%/1.20%; gateway
+  0.66%/6.04%/8.49%/3.67%. Attempt 1 failed the runner's existing hard
+  gate (gateway p95 and p99); W2 did not execute. The original rule says
+  to investigate CV above 5% and withhold a stable-winner claim, whereas
+  the runner blocks W2 on any of these eight CVs above 5%. Preserve this
+  stricter operational gate; no product threshold or hypothesis changes.
+  Before another attempt, we report Spotlight indexing disabled,
+  Low Power Mode off, applications closed and backups paused. Read-only
+  probes on 2026-10-23 verify root Spotlight indexing disabled, AC power
+  with a charged battery, nominal thermal state and no active Time Machine
+  backup; Low Power Mode is user-attested because the available pmset
+  output does not expose lowpowermode. The complete running-application
+  list remains in the readiness manifest; user confirmation is not treated
+  as evidence that every application process exited. Attempt 1 used AC
+  power and caffeinate, but still had indexing enabled and unverified Low
+  Power Mode. No scheduling-priority change is applied.
+  Limit this host to three A/A attempts total, including attempt 1. Each
+  attempt repeats both full-size A/A repetitions with unchanged fixture,
+  measured sample counts, timing and alternating measured arm order.
+  Before each future A/A repetition and before W2, add one discarded
+  full-length trial per arm (direct then gateway): 1,000 excluded warmups
+  followed by 300,000 calls per arm. Apply this identically to all future
+  attempts and W2. Retain these trials separately under discarded-warmup,
+  outside Git, and exclude them from CVs and the paired W2 analysis.
+  This procedure change is motivated by already observed attempt-1 data:
+  gateway repetition 1, trial 1 accounted for 80.9% of gateway p99 variance.
+  A startup explanation remains a hypothesis; excluded warmups were not
+  retained in attempt 1. Each arm/trial launches fresh child processes,
+  so an extra discarded trial does not prove measured children are warmed.
+  Attempt 1 remains reported as failed under the original procedure.
+  Thresholds, measured trial counts and analysis remain unchanged.
+  Record every attempt,
+  including failures and interruptions; never replace a failed trial.
+  Start W2 only when every p50/p95/p99/p99.9 CV for both arms is finite and
+  <=5%. Execute W2 at most once on this host, using the original ten paired
+  trials, HdrHistogram/raw samples and paired bootstrap (10,000 resamples,
+  seed 20261014). Stop at a failed gate; a new attempt requires confirmed
+  preparation and must remain within the three-attempt limit. If no
+  attempt qualifies after three attempts, report W2 as "not measurable on this host". Keep all
+  raw samples outside Git and report every attempt in compact summaries.
+  The registered Linux gate remains pending; this condition is exploratory
+  and supports no io_uring-versus-epoll claim.

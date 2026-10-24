@@ -90,19 +90,30 @@ def bin_sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def affinity_prefix(mode, cpu):
+    """Return the launcher prefix; macOS records lack of pinning explicitly."""
+    return ["taskset", "-c", str(cpu)] if mode == "taskset" else []
+
+
+def arm_command(arm, mode, upstream, gateway, driver_cpu, upstream_cpu):
+    if arm == "direct":
+        return affinity_prefix(mode, upstream_cpu) + upstream
+    command = affinity_prefix(mode, driver_cpu) + [gateway, "--gateway-upstream-stdio",
+                                                   "taskset" if mode == "taskset" else upstream[0]]
+    upstream_args = ([("-c", str(upstream_cpu), *upstream)] if mode == "taskset"
+                     else upstream[1:])
+    for token in upstream_args:
+        command += ["--gateway-upstream-arg", token]
+    return command + ["--gateway-shards", "1", "--gateway-max-agents", "100",
+                      "--gateway-max-records", "1000", "--gateway-max-bytes", "104857600"]
+
+
 def run_arm(args, run_index, trial_index, arm, upstream, gateway, expected):
     stem = f"run{run_index:02d}-trial{trial_index:02d}-{arm}"
     raw = args.out / f"{stem}.csv"
     err = args.out / f"{stem}.stderr"
-    if arm == "direct":
-        command = ["taskset", "-c", args.upstream_cpu, *upstream]
-    else:
-        command = [*json.loads(args.gateway_wrapper_json), "taskset", "-c", args.driver_cpu,
-                   gateway, "--gateway-upstream-stdio", "taskset"]
-        for token in ["-c", args.upstream_cpu, *upstream]:
-            command += ["--gateway-upstream-arg", token]
-        command += ["--gateway-shards", "1", "--gateway-max-agents", "100",
-                    "--gateway-max-records", "1000", "--gateway-max-bytes", "104857600"]
+    command = [*json.loads(args.gateway_wrapper_json), *arm_command(
+        arm, args.affinity_mode, upstream, gateway, args.driver_cpu, args.upstream_cpu)]
     proc = McpProcess(command, err)
     try:
         init, _ = proc.exchange("initialize", {"protocolVersion": "2025-06-18",
@@ -167,6 +178,8 @@ def main():
     parser.add_argument("--upstream-cpu", required=True)
     parser.add_argument("--driver-cpu", required=True)
     parser.add_argument("--gateway-wrapper-json", default="[]", help="optional profiler argv prefix")
+    parser.add_argument("--affinity-mode", choices=["taskset", "none"], default="taskset",
+                        help="CPU pinning launcher; use none on macOS and record the limitation")
     parser.add_argument("--run-index", type=int, required=True)
     parser.add_argument("--trials", type=int, default=10)
     parser.add_argument("--warmup", type=int, default=1000)
@@ -186,7 +199,11 @@ def main():
                 "platform": json.loads(args.platform_json.read_text()),
                 "gateway_sha256": bin_sha(args.gateway),
                 "upstream_entry_sha256": bin_sha(upstream[1]) if len(upstream) > 1 and Path(upstream[1]).is_file() else None,
-                "upstream_argv": upstream, "client_cpu": os.sched_getaffinity(0).__str__(),
+                "upstream_argv": upstream,
+                "client_cpu": (sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None),
+                "affinity_mode": args.affinity_mode,
+                "affinity_note": ("CPU affinity recorded by sched_getaffinity" if hasattr(os, "sched_getaffinity")
+                                  else "not available on this platform; CPU pinning not applied"),
                 "driver_cpu": args.driver_cpu, "upstream_cpu": args.upstream_cpu}
     output = args.out / f"gateway-run{args.run_index:02d}.json"
     expected = None

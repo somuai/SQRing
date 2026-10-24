@@ -1,0 +1,678 @@
+{
+  "schema_version": 1,
+  "run_index": 1,
+  "warmup": 1000,
+  "measured": 300000,
+  "trials": [
+    {
+      "trial": 1,
+      "arm": "direct",
+      "raw": "run01-trial01-direct.csv",
+      "stderr": "run01-trial01-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 39167,
+        "p95_ns": 50250,
+        "p99_ns": 66500,
+        "p99_9_ns": 609917,
+        "mean_ns": 43147.38045,
+        "phase_elapsed_ns": 14477557000,
+        "operations_per_second": 20721.72812028991
+      }
+    },
+    {
+      "trial": 1,
+      "arm": "gateway",
+      "raw": "run01-trial01-gateway.csv",
+      "stderr": "run01-trial01-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 250042,
+        "p95_ns": 357875,
+        "p99_ns": 586833,
+        "p99_9_ns": 1167333,
+        "mean_ns": 269914.28875666665,
+        "phase_elapsed_ns": 82397801125,
+        "operations_per_second": 3640.8738571177496
+      }
+    },
+    {
+      "trial": 2,
+      "arm": "gateway",
+      "raw": "run01-trial02-gateway.csv",
+      "stderr": "run01-trial02-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 246667,
+        "p95_ns": 287667,
+        "p99_ns": 457792,
+        "p99_9_ns": 1023125,
+        "mean_ns": 255789.97233666666,
+        "phase_elapsed_ns": 78162668083,
+        "operations_per_second": 3838.149430639108
+      }
+    },
+    {
+      "trial": 2,
+      "arm": "direct",
+      "raw": "run01-trial02-direct.csv",
+      "stderr": "run01-trial02-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 40625,
+        "p95_ns": 50667,
+        "p99_ns": 73333,
+        "p99_9_ns": 587125,
+        "mean_ns": 43781.95448,
+        "phase_elapsed_ns": 14683054250,
+        "operations_per_second": 20431.71637808258
+      }
+    },
+    {
+      "trial": 3,
+      "arm": "direct",
+      "raw": "run01-trial03-direct.csv",
+      "stderr": "run01-trial03-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 40791,
+        "p95_ns": 51417,
+        "p99_ns": 77083,
+        "p99_9_ns": 596083,
+        "mean_ns": 43972.68755,
+        "phase_elapsed_ns": 14753193541,
+        "operations_per_second": 20334.580385343837
+      }
+    },
+    {
+      "trial": 3,
+      "arm": "gateway",
+      "raw": "run01-trial03-gateway.csv",
+      "stderr": "run01-trial03-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 247458,
+        "p95_ns": 277000,
+        "p99_ns": 400500,
+        "p99_9_ns": 1005125,
+        "mean_ns": 254107.12329333334,
+        "phase_elapsed_ns": 77666050458,
+        "operations_per_second": 3862.6915908674027
+      }
+    },
+    {
+      "trial": 4,
+      "arm": "gateway",
+      "raw": "run01-trial04-gateway.csv",
+      "stderr": "run01-trial04-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 249042,
+        "p95_ns": 283334,
+        "p99_ns": 441083,
+        "p99_9_ns": 1066584,
+        "mean_ns": 256808.24301333333,
+        "phase_elapsed_ns": 78497534208,
+        "operations_per_second": 3821.776098151957
+      }
+    },
+    {
+      "trial": 4,
+      "arm": "direct",
+      "raw": "run01-trial04-direct.csv",
+      "stderr": "run01-trial04-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 40458,
+        "p95_ns": 50250,
+        "p99_ns": 75208,
+        "p99_9_ns": 585458,
+        "mean_ns": 43539.07993666667,
+        "phase_elapsed_ns": 14622301041,
+        "operations_per_second": 20516.606733702112
+      }
+    },
+    {
+      "trial": 5,
+      "arm": "direct",
+      "raw": "run01-trial05-direct.csv",
+      "stderr": "run01-trial05-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 40958,
+        "p95_ns": 50500,
+        "p99_ns": 72375,
+        "p99_9_ns": 589125,
+        "mean_ns": 43911.064483333335,
+        "phase_elapsed_ns": 14733705542,
+        "operations_per_second": 20361.47655759904
+      }
+    },
+    {
+      "trial": 5,
+      "arm": "gateway",
+      "raw": "run01-trial05-gateway.csv",
+      "stderr": "run01-trial05-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 251291,
+        "p95_ns": 288917,
+        "p99_ns": 455041,
+        "p99_9_ns": 1050250,
+        "mean_ns": 259572.72194,
+        "phase_elapsed_ns": 79333884583,
+        "operations_per_second": 3781.4863292889263
+      }
+    },
+    {
+      "trial": 6,
+      "arm": "gateway",
+      "raw": "run01-trial06-gateway.csv",
+      "stderr": "run01-trial06-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 249208,
+        "p95_ns": 280375,
+        "p99_ns": 428458,
+        "p99_9_ns": 1003125,
+        "mean_ns": 256297.32340333334,
+        "phase_elapsed_ns": 78336634417,
+        "operations_per_second": 3829.6258478893287
+      }
+    },
+    {
+      "trial": 6,
+      "arm": "direct",
+      "raw": "run01-trial06-direct.csv",
+      "stderr": "run01-trial06-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 40708,
+        "p95_ns": 50125,
+        "p99_ns": 71500,
+        "p99_9_ns": 589167,
+        "mean_ns": 43688.14092333333,
+        "phase_elapsed_ns": 14645111417,
+        "operations_per_second": 20484.651257194324
+      }
+    },
+    {
+      "trial": 7,
+      "arm": "direct",
+      "raw": "run01-trial07-direct.csv",
+      "stderr": "run01-trial07-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 40916,
+        "p95_ns": 50333,
+        "p99_ns": 74375,
+        "p99_9_ns": 586667,
+        "mean_ns": 43889.91947666667,
+        "phase_elapsed_ns": 14715770709,
+        "operations_per_second": 20386.2920897866
+      }
+    },
+    {
+      "trial": 7,
+      "arm": "gateway",
+      "raw": "run01-trial07-gateway.csv",
+      "stderr": "run01-trial07-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 247959,
+        "p95_ns": 280750,
+        "p99_ns": 434875,
+        "p99_9_ns": 1044667,
+        "mean_ns": 255286.37244666668,
+        "phase_elapsed_ns": 78043537959,
+        "operations_per_second": 3844.008201647705
+      }
+    },
+    {
+      "trial": 8,
+      "arm": "gateway",
+      "raw": "run01-trial08-gateway.csv",
+      "stderr": "run01-trial08-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 248542,
+        "p95_ns": 289500,
+        "p99_ns": 450875,
+        "p99_9_ns": 1027750,
+        "mean_ns": 257707.8947,
+        "phase_elapsed_ns": 78758492167,
+        "operations_per_second": 3809.113046043062
+      }
+    },
+    {
+      "trial": 8,
+      "arm": "direct",
+      "raw": "run01-trial08-direct.csv",
+      "stderr": "run01-trial08-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 41042,
+        "p95_ns": 50041,
+        "p99_ns": 69083,
+        "p99_9_ns": 583458,
+        "mean_ns": 43973.833783333335,
+        "phase_elapsed_ns": 14761951375,
+        "operations_per_second": 20322.5164735377
+      }
+    },
+    {
+      "trial": 9,
+      "arm": "direct",
+      "raw": "run01-trial09-direct.csv",
+      "stderr": "run01-trial09-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 41500,
+        "p95_ns": 50500,
+        "p99_ns": 74250,
+        "p99_9_ns": 590042,
+        "mean_ns": 44477.69924,
+        "phase_elapsed_ns": 14911207583,
+        "operations_per_second": 20119.094870761815
+      }
+    },
+    {
+      "trial": 9,
+      "arm": "gateway",
+      "raw": "run01-trial09-gateway.csv",
+      "stderr": "run01-trial09-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 249375,
+        "p95_ns": 284791,
+        "p99_ns": 423875,
+        "p99_9_ns": 970792,
+        "mean_ns": 256739.69709333332,
+        "phase_elapsed_ns": 78482505209,
+        "operations_per_second": 3822.5079487599924
+      }
+    },
+    {
+      "trial": 10,
+      "arm": "gateway",
+      "raw": "run01-trial10-gateway.csv",
+      "stderr": "run01-trial10-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 247250,
+        "p95_ns": 279250,
+        "p99_ns": 426209,
+        "p99_9_ns": 1011833,
+        "mean_ns": 254226.41786,
+        "phase_elapsed_ns": 77718390041,
+        "operations_per_second": 3860.090254594006
+      }
+    },
+    {
+      "trial": 10,
+      "arm": "direct",
+      "raw": "run01-trial10-direct.csv",
+      "stderr": "run01-trial10-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 40958,
+        "p95_ns": 50250,
+        "p99_ns": 74167,
+        "p99_9_ns": 592917,
+        "mean_ns": 43948.174823333335,
+        "phase_elapsed_ns": 14737880708,
+        "operations_per_second": 20355.708255743604
+      }
+    }
+  ],
+  "platform": {
+    "schema_version": 1,
+    "scope": "exploratory W2 macOS legacy-runtime result; does not score Linux gate",
+    "provider": "local laptop",
+    "host_label": "macOS local laptop, shared OS workload",
+    "os": "27.0",
+    "kernel": "27.0.0",
+    "architecture": "arm64",
+    "cpu_model": "Apple M4 Pro",
+    "logical_cpus": 12,
+    "memory_bytes": 25769803776,
+    "affinity_mode": "none",
+    "cpu_pinning": false,
+    "low_power_mode_probe": "Battery Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         0\n womp                 0\n networkoversleep     0\n sleep                1\n lessbright           1\n tcpkeepalive         1\n disksleep            10\nAC Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         10\n womp                 1\n networkoversleep     0\n sleep                1\n tcpkeepalive         1\n disksleep            10",
+    "power_source_probe": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=23396451)\t33%; charging; 1:56 remaining present: true",
+    "load_average_at_start": [
+      7.173828125,
+      7.4169921875,
+      5.244140625
+    ],
+    "recorded_utc": "2026-10-23T09:18:40Z",
+    "source_sha": "9d1355d6254cf12d244b6e1a5ff4ca7dbfbd69bb",
+    "protocol_sha": "452f8e6e7c82191525872c8a8411bfd40f6258cf",
+    "protocol_tag": "prereg-2026-10-14-4-g452f8e6",
+    "source_worktree_dirty": true,
+    "benchmark_client_sha256": "8e7d637f40fae0ee19e04c9bd749ea5ef82f78d85f49ccbbe0fe78dc25f96d51",
+    "fixture_lock_sha256": "942703aa3f2c43391c2811942977fccfaac1488224e8170e64c42778b0e8b4eb",
+    "upstream_entry_sha256": "26eb2809baf531c3a54300e3af15bfdceb7b4de50e785ab8f2f4acf02cbce1fd",
+    "everything_version": "2026.7.4",
+    "gateway_sha256": "aa4fa40bb2e70a428ca044a987bd02410f00800fd27ca016d7cf1156219a0530",
+    "condition": {
+      "tool": "echo",
+      "payload_ascii_chars": 256,
+      "cache": "disabled",
+      "outstanding_requests": 1,
+      "warmup_per_arm": 1000,
+      "affinity": "none; platform cannot provide Linux taskset affinity"
+    }
+  },
+  "gateway_sha256": "aa4fa40bb2e70a428ca044a987bd02410f00800fd27ca016d7cf1156219a0530",
+  "upstream_entry_sha256": "26eb2809baf531c3a54300e3af15bfdceb7b4de50e785ab8f2f4acf02cbce1fd",
+  "upstream_argv": [
+    "node",
+    "/Users/soumyajitghosh/Downloads/SQRing/tests/fixtures/mcp-everything/node_modules/@modelcontextprotocol/server-everything/dist/index.js"
+  ],
+  "client_cpu": null,
+  "affinity_mode": "none",
+  "affinity_note": "not available on this platform; CPU pinning not applied",
+  "driver_cpu": "unpinned",
+  "upstream_cpu": "unpinned"
+}

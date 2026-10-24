@@ -1,0 +1,9 @@
+{
+  "scope": "scheduling projection only; no full-run measurement",
+  "pilot_aa_wall_seconds": 41,
+  "pilot_measured_calls": 240000,
+  "full_aa_measured_calls": 12000000,
+  "full_w2_measured_calls": 6000000,
+  "pilot_projection_hours": 0.8541666666666666,
+  "projection_assumption": "linear by measured call count; fixed setup/launch time and system-load variation are not separated"
+}

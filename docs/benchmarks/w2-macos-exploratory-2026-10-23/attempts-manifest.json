@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "host_id_sha256": "746e6a99d6c19f24c0740f1c1875453353c3ebe12ee3e8780773253f030f3810",
+  "attempt_limit": 3,
+  "w2_reserved_by_attempt": null,
+  "host_outcome": "pending",
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "failed_noise",
+      "evidence_sha256": "015a6879eadf8e9ab248e9ae1a230cec99586927c6e3b6640bfc3ece43712534",
+      "evidence_directory": "w2-macos-exploratory-2026-10-23/full",
+      "cv_rows": [
+        {
+          "arm": "direct",
+          "metric": "p50_ns",
+          "sample_count": 20,
+          "cv_percent": 1.1295874547867777,
+          "run1_median_ns": 40853.5,
+          "run2_median_ns": 41062.5,
+          "run_to_run_percent": 0.5115840748038725
+        },
+        {
+          "arm": "direct",
+          "metric": "p95_ns",
+          "sample_count": 20,
+          "cv_percent": 0.7282752348822936,
+          "run1_median_ns": 50291.5,
+          "run2_median_ns": 50083.0,
+          "run_to_run_percent": -0.4145829812194912
+        },
+        {
+          "arm": "direct",
+          "metric": "p99_ns",
+          "sample_count": 20,
+          "cv_percent": 3.102612733028705,
+          "run1_median_ns": 73750.0,
+          "run2_median_ns": 72645.5,
+          "run_to_run_percent": -1.4976271186440626
+        },
+        {
+          "arm": "direct",
+          "metric": "p99_9_ns",
+          "sample_count": 20,
+          "cv_percent": 1.1987071157525149,
+          "run1_median_ns": 589146.0,
+          "run2_median_ns": 591270.5,
+          "run_to_run_percent": 0.36060670869360045
+        },
+        {
+          "arm": "gateway",
+          "metric": "p50_ns",
+          "sample_count": 20,
+          "cv_percent": 0.6569329011305499,
+          "run1_median_ns": 248792.0,
+          "run2_median_ns": 249416.5,
+          "run_to_run_percent": 0.2510128943052914
+        },
+        {
+          "arm": "gateway",
+          "metric": "p95_ns",
+          "sample_count": 20,
+          "cv_percent": 6.037789260470497,
+          "run1_median_ns": 284062.5,
+          "run2_median_ns": 281020.5,
+          "run_to_run_percent": -1.0708910891089163
+        },
+        {
+          "arm": "gateway",
+          "metric": "p99_ns",
+          "sample_count": 20,
+          "cv_percent": 8.488737885861124,
+          "run1_median_ns": 437979.0,
+          "run2_median_ns": 431875.0,
+          "run_to_run_percent": -1.3936741259284124
+        },
+        {
+          "arm": "gateway",
+          "metric": "p99_9_ns",
+          "sample_count": 20,
+          "cv_percent": 3.668096840876002,
+          "run1_median_ns": 1025437.5,
+          "run2_median_ns": 1042125.0,
+          "run_to_run_percent": 1.6273541780947198
+        }
+      ]
+    }
+  ]
+}

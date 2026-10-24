@@ -169,7 +169,11 @@ correctness evidence only. The historical rows above do not establish a
 general `io_uring`-versus-epoll performance winner.
 The dated [preregistration amendment](docs/preregistration.md) permits only
 an exploratory macOS/legacy-runtime W2 condition for context; it does not
-close the registered Linux gate, and no W2 run has been recorded yet.
+close the registered Linux gate. All three permitted macOS A/A qualification
+attempts failed the unchanged noise gate; W2 therefore never started and is
+**not measurable on this host under this procedure**. The final attempt used
+SSD output and failed direct/gateway p99 CVs at 7.26%/6.77%; no stable overhead
+claim is supported. See the [three-attempt results](docs/benchmarks/w2-macos-exploratory-2026-10-24-attempt3/RESULTS.md).
 An exploratory macOS HNSW check now uses 300 disjoint queries against 10,000
 indexed vectors in each of two different conditions. At production index
 settings, recall@10 versus exact cosine was 0.8753 on synthetic 1,536-d

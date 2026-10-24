@@ -1,0 +1,880 @@
+{
+  "schema_version": 1,
+  "run_index": 1,
+  "warmup": 1000,
+  "measured": 300000,
+  "trials": [
+    {
+      "trial": 1,
+      "arm": "direct",
+      "raw": "run01-trial01-direct.csv",
+      "stderr": "run01-trial01-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 38250,
+        "p95_ns": 49917,
+        "p99_ns": 72500,
+        "p99_9_ns": 590666,
+        "mean_ns": 43369.951146666666,
+        "phase_elapsed_ns": 14525488709,
+        "operations_per_second": 20653.349846612724
+      }
+    },
+    {
+      "trial": 1,
+      "arm": "gateway",
+      "raw": "run01-trial01-gateway.csv",
+      "stderr": "run01-trial01-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 184584,
+        "p95_ns": 211583,
+        "p99_ns": 273834,
+        "p99_9_ns": 714125,
+        "mean_ns": 190706.59466333332,
+        "phase_elapsed_ns": 58592840375,
+        "operations_per_second": 5120.079485479287
+      }
+    },
+    {
+      "trial": 2,
+      "arm": "gateway",
+      "raw": "run01-trial02-gateway.csv",
+      "stderr": "run01-trial02-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 187208,
+        "p95_ns": 212416,
+        "p99_ns": 264209,
+        "p99_9_ns": 679458,
+        "mean_ns": 192385.48007,
+        "phase_elapsed_ns": 59112060958,
+        "operations_per_second": 5075.1064188601795
+      }
+    },
+    {
+      "trial": 2,
+      "arm": "direct",
+      "raw": "run01-trial02-direct.csv",
+      "stderr": "run01-trial02-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 39458,
+        "p95_ns": 50250,
+        "p99_ns": 74167,
+        "p99_9_ns": 585959,
+        "mean_ns": 43343.83995,
+        "phase_elapsed_ns": 14515421291,
+        "operations_per_second": 20667.67432964616
+      }
+    },
+    {
+      "trial": 3,
+      "arm": "direct",
+      "raw": "run01-trial03-direct.csv",
+      "stderr": "run01-trial03-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 39791,
+        "p95_ns": 50291,
+        "p99_ns": 73833,
+        "p99_9_ns": 587667,
+        "mean_ns": 43435.53734333333,
+        "phase_elapsed_ns": 14540577500,
+        "operations_per_second": 20631.917817569487
+      }
+    },
+    {
+      "trial": 3,
+      "arm": "gateway",
+      "raw": "run01-trial03-gateway.csv",
+      "stderr": "run01-trial03-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 183958,
+        "p95_ns": 204500,
+        "p99_ns": 263583,
+        "p99_9_ns": 682708,
+        "mean_ns": 188955.83475,
+        "phase_elapsed_ns": 58069054041,
+        "operations_per_second": 5166.26290809186
+      }
+    },
+    {
+      "trial": 4,
+      "arm": "gateway",
+      "raw": "run01-trial04-gateway.csv",
+      "stderr": "run01-trial04-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 184916,
+        "p95_ns": 210166,
+        "p99_ns": 300042,
+        "p99_9_ns": 681667,
+        "mean_ns": 190753.67020666666,
+        "phase_elapsed_ns": 58611892584,
+        "operations_per_second": 5118.415167537085
+      }
+    },
+    {
+      "trial": 4,
+      "arm": "direct",
+      "raw": "run01-trial04-direct.csv",
+      "stderr": "run01-trial04-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 39833,
+        "p95_ns": 50041,
+        "p99_ns": 75292,
+        "p99_9_ns": 587083,
+        "mean_ns": 43348.176933333336,
+        "phase_elapsed_ns": 14503212708,
+        "operations_per_second": 20685.07206231068
+      }
+    },
+    {
+      "trial": 5,
+      "arm": "direct",
+      "raw": "run01-trial05-direct.csv",
+      "stderr": "run01-trial05-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 40000,
+        "p95_ns": 50084,
+        "p99_ns": 77916,
+        "p99_9_ns": 583500,
+        "mean_ns": 43269.60732,
+        "phase_elapsed_ns": 14493993875,
+        "operations_per_second": 20698.228699920714
+      }
+    },
+    {
+      "trial": 5,
+      "arm": "gateway",
+      "raw": "run01-trial05-gateway.csv",
+      "stderr": "run01-trial05-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 184417,
+        "p95_ns": 209042,
+        "p99_ns": 327000,
+        "p99_9_ns": 736958,
+        "mean_ns": 190694.51519,
+        "phase_elapsed_ns": 58585010875,
+        "operations_per_second": 5120.763750306293
+      }
+    },
+    {
+      "trial": 6,
+      "arm": "gateway",
+      "raw": "run01-trial06-gateway.csv",
+      "stderr": "run01-trial06-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 186584,
+        "p95_ns": 210208,
+        "p99_ns": 274250,
+        "p99_9_ns": 669166,
+        "mean_ns": 191736.70400333335,
+        "phase_elapsed_ns": 58909720542,
+        "operations_per_second": 5092.53816246019
+      }
+    },
+    {
+      "trial": 6,
+      "arm": "direct",
+      "raw": "run01-trial06-direct.csv",
+      "stderr": "run01-trial06-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 40250,
+        "p95_ns": 50542,
+        "p99_ns": 80667,
+        "p99_9_ns": 589417,
+        "mean_ns": 43649.13889,
+        "phase_elapsed_ns": 14597460125,
+        "operations_per_second": 20551.5204310243
+      }
+    },
+    {
+      "trial": 7,
+      "arm": "direct",
+      "raw": "run01-trial07-direct.csv",
+      "stderr": "run01-trial07-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 40292,
+        "p95_ns": 49875,
+        "p99_ns": 73334,
+        "p99_9_ns": 574750,
+        "mean_ns": 43298.263296666664,
+        "phase_elapsed_ns": 14508966250,
+        "operations_per_second": 20676.869380683824
+      }
+    },
+    {
+      "trial": 7,
+      "arm": "gateway",
+      "raw": "run01-trial07-gateway.csv",
+      "stderr": "run01-trial07-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 185750,
+        "p95_ns": 207000,
+        "p99_ns": 260625,
+        "p99_9_ns": 676416,
+        "mean_ns": 190475.91580666666,
+        "phase_elapsed_ns": 58526344959,
+        "operations_per_second": 5125.89672582769
+      }
+    },
+    {
+      "trial": 8,
+      "arm": "gateway",
+      "raw": "run01-trial08-gateway.csv",
+      "stderr": "run01-trial08-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 185375,
+        "p95_ns": 205833,
+        "p99_ns": 259458,
+        "p99_9_ns": 662917,
+        "mean_ns": 190065.85798666667,
+        "phase_elapsed_ns": 58395222167,
+        "operations_per_second": 5137.406603952171
+      }
+    },
+    {
+      "trial": 8,
+      "arm": "direct",
+      "raw": "run01-trial08-direct.csv",
+      "stderr": "run01-trial08-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 40208,
+        "p95_ns": 50125,
+        "p99_ns": 82709,
+        "p99_9_ns": 585042,
+        "mean_ns": 43442.38856666667,
+        "phase_elapsed_ns": 14552780792,
+        "operations_per_second": 20614.6168411275
+      }
+    },
+    {
+      "trial": 9,
+      "arm": "direct",
+      "raw": "run01-trial09-direct.csv",
+      "stderr": "run01-trial09-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 40333,
+        "p95_ns": 49584,
+        "p99_ns": 73541,
+        "p99_9_ns": 563000,
+        "mean_ns": 43237.54583,
+        "phase_elapsed_ns": 14487336917,
+        "operations_per_second": 20707.739574135838
+      }
+    },
+    {
+      "trial": 9,
+      "arm": "gateway",
+      "raw": "run01-trial09-gateway.csv",
+      "stderr": "run01-trial09-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 185833,
+        "p95_ns": 210333,
+        "p99_ns": 277250,
+        "p99_9_ns": 651542,
+        "mean_ns": 190999.055,
+        "phase_elapsed_ns": 58691763125,
+        "operations_per_second": 5111.449784888363
+      }
+    },
+    {
+      "trial": 10,
+      "arm": "gateway",
+      "raw": "run01-trial10-gateway.csv",
+      "stderr": "run01-trial10-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 185875,
+        "p95_ns": 215042,
+        "p99_ns": 304666,
+        "p99_9_ns": 676291,
+        "mean_ns": 192085.37746333334,
+        "phase_elapsed_ns": 59051871375,
+        "operations_per_second": 5080.279303849581
+      }
+    },
+    {
+      "trial": 10,
+      "arm": "direct",
+      "raw": "run01-trial10-direct.csv",
+      "stderr": "run01-trial10-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 40250,
+        "p95_ns": 49958,
+        "p99_ns": 74500,
+        "p99_9_ns": 578667,
+        "mean_ns": 43310.49271666667,
+        "phase_elapsed_ns": 14512940792,
+        "operations_per_second": 20671.20677329364
+      }
+    }
+  ],
+  "platform": {
+    "schema_version": 1,
+    "scope": "exploratory W2 macOS legacy-runtime result; does not score Linux gate",
+    "provider": "local laptop",
+    "host_label": "macOS local laptop, shared OS workload",
+    "os": "27.0",
+    "kernel": "27.0.0",
+    "architecture": "arm64",
+    "cpu_model": "Apple M4 Pro",
+    "logical_cpus": 12,
+    "memory_bytes": 25769803776,
+    "affinity_mode": "none",
+    "cpu_pinning": false,
+    "low_power_mode_probe": "Battery Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         0\n womp                 0\n networkoversleep     0\n sleep                1\n lessbright           1\n tcpkeepalive         1\n disksleep            10\nAC Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         10\n womp                 1\n networkoversleep     0\n sleep                1\n tcpkeepalive         1\n disksleep            10",
+    "power_source_probe": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=23396451)\t100%; finishing charge; 0:00 remaining present: true",
+    "load_average_at_start": [
+      6.55859375,
+      12.912109375,
+      7.009765625
+    ],
+    "recorded_utc": "2026-10-24T04:17:23Z",
+    "source_sha": "0fbc1648a22fb35cbfeaf56dc8db045261da8557",
+    "protocol_sha": "0fbc1648a22fb35cbfeaf56dc8db045261da8557",
+    "protocol_commit": "0fbc1648a22fb35cbfeaf56dc8db045261da8557",
+    "protocol_tag": "prereg-2026-10-14",
+    "source_worktree_dirty": true,
+    "benchmark_client_sha256": "8e7d637f40fae0ee19e04c9bd749ea5ef82f78d85f49ccbbe0fe78dc25f96d51",
+    "fixture_lock_sha256": "942703aa3f2c43391c2811942977fccfaac1488224e8170e64c42778b0e8b4eb",
+    "upstream_entry_sha256": "26eb2809baf531c3a54300e3af15bfdceb7b4de50e785ab8f2f4acf02cbce1fd",
+    "everything_version": "2026.7.4",
+    "gateway_sha256": "aa4fa40bb2e70a428ca044a987bd02410f00800fd27ca016d7cf1156219a0530",
+    "condition": {
+      "tool": "echo",
+      "payload_ascii_chars": 256,
+      "cache": "disabled",
+      "outstanding_requests": 1,
+      "warmup_per_arm": 1000,
+      "affinity": "none; platform cannot provide Linux taskset affinity",
+      "discarded_full_warmup": {
+        "per_stage": "one trial per arm before each A/A repetition and before W2",
+        "order": [
+          "direct",
+          "gateway"
+        ],
+        "warmup_per_arm": 1000,
+        "calls_per_arm": 300000,
+        "included_in_analysis": false,
+        "outputs": "discarded-warmup/",
+        "fresh_child_per_arm_trial": true
+      }
+    },
+    "scheduling_projection": {
+      "original_pilot_projection_hours": 0.8541666666666666,
+      "with_discarded_warmup_hours": 0.9395833333333333,
+      "scope": "linear scheduling estimate only; not a new measurement"
+    },
+    "readiness": {
+      "recorded_utc": "2026-10-24T04:17:24.278812+00:00",
+      "status": "pass",
+      "failure_reasons": [],
+      "spotlight_indexing": "disabled",
+      "spotlight_gate_definition": "mdutil enabled is conservatively blocked; mdutil does not prove current indexing work is idle",
+      "ac_power": true,
+      "low_power_mode": null,
+      "low_power_mode_note": "unverified if null; powermode is not silently interpreted as lowpowermode",
+      "thermal_state": 0,
+      "thermal_enum": {
+        "0": "nominal",
+        "1": "fair",
+        "2": "serious",
+        "3": "critical"
+      },
+      "top_note": "Single top snapshot requested; first-sample CPU values can be uninformative",
+      "probes": {
+        "spotlight": {
+          "command": [
+            "mdutil",
+            "-s",
+            "/"
+          ],
+          "exit_code": 0,
+          "stdout": "/:\n\tIndexing disabled.",
+          "stderr": ""
+        },
+        "pmset": {
+          "command": [
+            "pmset",
+            "-g"
+          ],
+          "exit_code": 0,
+          "stdout": "System-wide power settings:\nCurrently in use:\n standby              1\n Sleep On Power Button 1\n hibernatefile        /var/vm/sleepimage\n powernap             1\n networkoversleep     0\n disksleep            10\n sleep                1 (sleep prevented by powerd, ChatGPT, coreaudiod)\n hibernatemode        3\n ttyskeepawake        1\n displaysleep         10\n tcpkeepalive         1\n powermode            0\n womp                 1",
+          "stderr": ""
+        },
+        "power_source": {
+          "command": [
+            "pmset",
+            "-g",
+            "batt"
+          ],
+          "exit_code": 0,
+          "stdout": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=23396451)\t100%; finishing charge; 0:00 remaining present: true",
+          "stderr": ""
+        },
+        "power_configuration": {
+          "command": [
+            "pmset",
+            "-g",
+            "custom"
+          ],
+          "exit_code": 0,
+          "stdout": "Battery Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         0\n womp                 0\n networkoversleep     0\n sleep                1\n lessbright           1\n tcpkeepalive         1\n disksleep            10\nAC Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         10\n womp                 1\n networkoversleep     0\n sleep                1\n tcpkeepalive         1\n disksleep            10",
+          "stderr": ""
+        },
+        "thermal_limits": {
+          "command": [
+            "pmset",
+            "-g",
+            "therm"
+          ],
+          "exit_code": 0,
+          "stdout": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+          "stderr": ""
+        },
+        "thermal_state": {
+          "command": [
+            "osascript",
+            "-l",
+            "JavaScript",
+            "-e",
+            "ObjC.import(\"Foundation\"); $.NSProcessInfo.processInfo.thermalState"
+          ],
+          "exit_code": 0,
+          "stdout": "0",
+          "stderr": ""
+        },
+        "top_cpu_consumers": {
+          "command": [
+            "top",
+            "-l",
+            "1",
+            "-o",
+            "cpu",
+            "-n",
+            "10",
+            "-stats",
+            "pid,command,cpu,threads,state"
+          ],
+          "exit_code": 0,
+          "stdout": "Processes: 689 total, 5 running, 684 sleeping, 3093 threads \n2026/10/24 09:47:24\nLoad Avg: 6.56, 12.91, 7.01 \nCPU usage: 19.23% user, 9.89% sys, 70.87% idle \nSharedLibs: 992M resident, 219M data, 676M linkedit.\nMemRegions: 226153 total, 5635M resident, 975M private, 2233M shared.\nPhysMem: 23G used (2479M wired, 114M compressor), 502M unused.\nVM: 329T vsize, 57G framework vsize, 0(0) swapins, 0(0) swapouts.\nNetworks: packets: 401264/476M in, 90836/20M out.\nDisks: 810695/9570M read, 623736/15G written.\n\nPID   COMMAND          %CPU #TH STATE   \n2519  top              0.0  1/1 running \n2508  Python           0.0  1   sleeping\n2444  tee              0.0  1   sleeping\n2443  bash             0.0  1   sleeping\n2439  zsh              0.0  1   sleeping\n2438  bsdtar           0.0  1/1 running \n2430  ExtensibleSSOSub 0.0  2   sleeping\n2429  ManagedSettingsS 0.0  2   sleeping\n2428  ASConfigurationS 0.0  2   sleeping\n2427  ManagementTestSu 0.0  2   sleeping",
+          "stderr": ""
+        },
+        "time_machine": {
+          "command": [
+            "tmutil",
+            "status"
+          ],
+          "exit_code": 0,
+          "stdout": "Backup session status:\n{\n    ClientID = \"com.apple.backupd\";\n    Percent = \"-1\";\n    Running = 0;\n}",
+          "stderr": ""
+        },
+        "sleep_prevention": {
+          "command": [
+            "pgrep",
+            "-x",
+            "caffeinate"
+          ],
+          "exit_code": 1,
+          "stdout": "",
+          "stderr": ""
+        },
+        "running_user_applications": {
+          "source_command": [
+            "ps",
+            "-U",
+            "501",
+            "-o",
+            "comm="
+          ],
+          "exit_code": 0,
+          "names": [
+            "AXVisualSupportAgent.app",
+            "AccessibilityUIServer.app",
+            "AccessibilityVisualsAgent.app",
+            "AirPlayUIAgent.app",
+            "AppSSOAgent.app",
+            "BackgroundTaskManagementAgent.app",
+            "Batteries.app",
+            "Calendar.app",
+            "ChatGPT.app",
+            "Clock.app",
+            "Codex (Renderer).app",
+            "Codex (Service).app",
+            "Codex Computer Use.app",
+            "CodexCLI.app",
+            "ControlCenter.app",
+            "CoreLocationAgent.app",
+            "CoreServicesUIAgent.app",
+            "Dock.app",
+            "FindMy.app",
+            "Finder.app",
+            "Home.app",
+            "IMTransferAgent.app",
+            "Journal.app",
+            "Keychain Circle Notification.app",
+            "MenuBarAgent.app",
+            "Messages.app",
+            "NotificationCenter.app",
+            "Photos.app",
+            "Podcasts.app",
+            "PressAndHold.app",
+            "Python.app",
+            "Safari.app",
+            "Screen Time.app",
+            "Shortcuts.app",
+            "Siri AI.app",
+            "Siri.app",
+            "SoftwareUpdateNotificationManager.app",
+            "Stocks.app",
+            "SystemUIServer.app",
+            "Terminal.app",
+            "TextInputMenuAgent.app",
+            "TextInputSwitcher.app",
+            "UIKitSystem.app",
+            "VoiceMemos.app",
+            "WallpaperAgent.app",
+            "Wallspace.app",
+            "Weather.app",
+            "WiFiAgent.app",
+            "WindowManager.app",
+            "XProtect.app",
+            "Xcode.app",
+            "identityservicesd.app",
+            "imagent.app",
+            "privatecloudcomputed.app",
+            "sociallayerd.app"
+          ],
+          "scope": "user-owned processes with .app bundle paths; includes helper-hosted applications"
+        }
+      }
+    }
+  },
+  "gateway_sha256": "aa4fa40bb2e70a428ca044a987bd02410f00800fd27ca016d7cf1156219a0530",
+  "upstream_entry_sha256": "26eb2809baf531c3a54300e3af15bfdceb7b4de50e785ab8f2f4acf02cbce1fd",
+  "upstream_argv": [
+    "node",
+    "/Users/soumyajitghosh/Downloads/SQRing/tests/fixtures/mcp-everything/node_modules/@modelcontextprotocol/server-everything/dist/index.js"
+  ],
+  "client_cpu": null,
+  "affinity_mode": "none",
+  "affinity_note": "not available on this platform; CPU pinning not applied",
+  "driver_cpu": "unpinned",
+  "upstream_cpu": "unpinned"
+}

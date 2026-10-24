@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "attempt": 3,
+  "status": "fail",
+  "scope": "exploratory macOS A/A only; no W2 overhead result",
+  "source_sha": "0fbc1648a22fb35cbfeaf56dc8db045261da8557",
+  "protocol_commit": "0fbc1648a22fb35cbfeaf56dc8db045261da8557",
+  "source_worktree_dirty": true,
+  "started_utc": "2026-10-24T04:17:24.336445+00:00",
+  "finished_utc": "2026-10-24T04:44:32.214735+00:00",
+  "elapsed_seconds": 1627.87829,
+  "elapsed_definition": "attempt registry begin to gate result; includes discarded pairs, excludes initial builds and final checksum writing",
+  "measured_calls": 12000000,
+  "discarded_calls": 1200000,
+  "rows": [
+    {
+      "arm": "direct",
+      "metric": "p50_ns",
+      "sample_count": 20,
+      "cv_percent": 1.4660375993578159,
+      "run1_median_ns": 40104.0,
+      "run2_median_ns": 40458.5,
+      "run_to_run_percent": 0.8839517255136542
+    },
+    {
+      "arm": "direct",
+      "metric": "p95_ns",
+      "sample_count": 20,
+      "cv_percent": 1.5437691642302138,
+      "run1_median_ns": 50062.5,
+      "run2_median_ns": 49833.0,
+      "run_to_run_percent": -0.45842696629213586
+    },
+    {
+      "arm": "direct",
+      "metric": "p99_ns",
+      "sample_count": 20,
+      "cv_percent": 7.25895339680786,
+      "run1_median_ns": 74333.5,
+      "run2_median_ns": 74166.5,
+      "run_to_run_percent": -0.22466317340095188
+    },
+    {
+      "arm": "direct",
+      "metric": "p99_9_ns",
+      "sample_count": 20,
+      "cv_percent": 2.7214322112962135,
+      "run1_median_ns": 585500.5,
+      "run2_median_ns": 567250.0,
+      "run_to_run_percent": -3.1170767574067004
+    },
+    {
+      "arm": "gateway",
+      "metric": "p50_ns",
+      "sample_count": 20,
+      "cv_percent": 0.4362937652766136,
+      "run1_median_ns": 185562.5,
+      "run2_median_ns": 184791.5,
+      "run_to_run_percent": -0.41549343213203027
+    },
+    {
+      "arm": "gateway",
+      "metric": "p95_ns",
+      "sample_count": 20,
+      "cv_percent": 1.2707736288423148,
+      "run1_median_ns": 210187.0,
+      "run2_median_ns": 208146.5,
+      "run_to_run_percent": -0.9708021904304309
+    },
+    {
+      "arm": "gateway",
+      "metric": "p99_ns",
+      "sample_count": 20,
+      "cv_percent": 6.774315938256159,
+      "run1_median_ns": 274042.0,
+      "run2_median_ns": 267167.0,
+      "run_to_run_percent": -2.5087395362754616
+    },
+    {
+      "arm": "gateway",
+      "metric": "p99_9_ns",
+      "sample_count": 20,
+      "cv_percent": 3.7270270708931172,
+      "run1_median_ns": 677937.0,
+      "run2_median_ns": 649375.5,
+      "run_to_run_percent": -4.213002093114849
+    }
+  ],
+  "failed_cv_contributors": [
+    {
+      "arm": "direct",
+      "metric": "p99_ns",
+      "top_trials": [
+        {
+          "repetition": 2,
+          "trial": 2,
+          "value_ns": 94791,
+          "squared_deviation_share_percent": 63.80659661203703
+        },
+        {
+          "repetition": 1,
+          "trial": 8,
+          "value_ns": 82709,
+          "squared_deviation_share_percent": 8.652295047524918
+        },
+        {
+          "repetition": 2,
+          "trial": 10,
+          "value_ns": 69208,
+          "squared_deviation_share_percent": 7.277240360033172
+        }
+      ]
+    },
+    {
+      "arm": "gateway",
+      "metric": "p99_ns",
+      "top_trials": [
+        {
+          "repetition": 1,
+          "trial": 5,
+          "value_ns": 327000,
+          "squared_deviation_share_percent": 44.101120160388604
+        },
+        {
+          "repetition": 1,
+          "trial": 10,
+          "value_ns": 304666,
+          "squared_deviation_share_percent": 15.01015036814664
+        },
+        {
+          "repetition": 1,
+          "trial": 4,
+          "value_ns": 300042,
+          "squared_deviation_share_percent": 10.89994158519882
+        }
+      ]
+    }
+  ],
+  "interpretation": "Squared-deviation shares are arithmetic contributors, not causal attribution.",
+  "w2_started": false
+}

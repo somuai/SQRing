@@ -1,0 +1,11 @@
+{
+  "max_ns": 11116543,
+  "p50_ns": 42111,
+  "p95_ns": 68863,
+  "p99_9_ns": 791551,
+  "p99_ns": 121727,
+  "raw_csv": "/Users/soumyajitghosh/SQRing-private-evidence/w2-macos-attempt2-2026-10-24-dCX56f/discarded-warmup/gateway-aa-2/run02-trial01-direct.csv",
+  "samples": 300000,
+  "significant_figures": 3,
+  "unit": "nanoseconds"
+}

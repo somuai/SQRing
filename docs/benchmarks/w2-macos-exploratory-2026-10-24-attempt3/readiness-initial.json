@@ -1,0 +1,186 @@
+{
+  "readiness": {
+    "recorded_utc": "2026-10-24T04:17:22.169200+00:00",
+    "status": "pass",
+    "failure_reasons": [],
+    "spotlight_indexing": "disabled",
+    "spotlight_gate_definition": "mdutil enabled is conservatively blocked; mdutil does not prove current indexing work is idle",
+    "ac_power": true,
+    "low_power_mode": null,
+    "low_power_mode_note": "unverified if null; powermode is not silently interpreted as lowpowermode",
+    "thermal_state": 0,
+    "thermal_enum": {
+      "0": "nominal",
+      "1": "fair",
+      "2": "serious",
+      "3": "critical"
+    },
+    "top_note": "Single top snapshot requested; first-sample CPU values can be uninformative",
+    "probes": {
+      "spotlight": {
+        "command": [
+          "mdutil",
+          "-s",
+          "/"
+        ],
+        "exit_code": 0,
+        "stdout": "/:\n\tIndexing disabled.",
+        "stderr": ""
+      },
+      "pmset": {
+        "command": [
+          "pmset",
+          "-g"
+        ],
+        "exit_code": 0,
+        "stdout": "System-wide power settings:\nCurrently in use:\n standby              1\n Sleep On Power Button 1\n hibernatefile        /var/vm/sleepimage\n powernap             1\n networkoversleep     0\n disksleep            10\n sleep                1 (sleep prevented by powerd, ChatGPT, coreaudiod)\n hibernatemode        3\n ttyskeepawake        1\n displaysleep         10\n tcpkeepalive         1\n powermode            0\n womp                 1",
+        "stderr": ""
+      },
+      "power_source": {
+        "command": [
+          "pmset",
+          "-g",
+          "batt"
+        ],
+        "exit_code": 0,
+        "stdout": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=23396451)\t100%; finishing charge; 0:00 remaining present: true",
+        "stderr": ""
+      },
+      "power_configuration": {
+        "command": [
+          "pmset",
+          "-g",
+          "custom"
+        ],
+        "exit_code": 0,
+        "stdout": "Battery Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         0\n womp                 0\n networkoversleep     0\n sleep                1\n lessbright           1\n tcpkeepalive         1\n disksleep            10\nAC Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         10\n womp                 1\n networkoversleep     0\n sleep                1\n tcpkeepalive         1\n disksleep            10",
+        "stderr": ""
+      },
+      "thermal_limits": {
+        "command": [
+          "pmset",
+          "-g",
+          "therm"
+        ],
+        "exit_code": 0,
+        "stdout": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "stderr": ""
+      },
+      "thermal_state": {
+        "command": [
+          "osascript",
+          "-l",
+          "JavaScript",
+          "-e",
+          "ObjC.import(\"Foundation\"); $.NSProcessInfo.processInfo.thermalState"
+        ],
+        "exit_code": 0,
+        "stdout": "0",
+        "stderr": ""
+      },
+      "top_cpu_consumers": {
+        "command": [
+          "top",
+          "-l",
+          "1",
+          "-o",
+          "cpu",
+          "-n",
+          "10",
+          "-stats",
+          "pid,command,cpu,threads,state"
+        ],
+        "exit_code": 0,
+        "stdout": "Processes: 689 total, 4 running, 685 sleeping, 3047 threads \n2026/10/24 09:47:22\nLoad Avg: 6.56, 12.91, 7.01 \nCPU usage: 17.39% user, 8.69% sys, 73.91% idle \nSharedLibs: 991M resident, 219M data, 676M linkedit.\nMemRegions: 226007 total, 5629M resident, 974M private, 2214M shared.\nPhysMem: 23G used (2540M wired, 114M compressor), 709M unused.\nVM: 329T vsize, 57G framework vsize, 0(0) swapins, 0(0) swapouts.\nNetworks: packets: 401182/476M in, 90773/20M out.\nDisks: 804806/9485M read, 615256/15G written.\n\nPID   COMMAND          %CPU #TH STATE   \n2464  top              0.0  1/1 running \n2454  Python           0.0  1   sleeping\n2444  tee              0.0  1   sleeping\n2443  bash             0.0  1   sleeping\n2439  zsh              0.0  1   sleeping\n2438  bsdtar           0.0  1/1 running \n2430  ExtensibleSSOSub 0.0  2   sleeping\n2429  ManagedSettingsS 0.0  2   sleeping\n2428  ASConfigurationS 0.0  2   sleeping\n2427  ManagementTestSu 0.0  2   sleeping",
+        "stderr": ""
+      },
+      "time_machine": {
+        "command": [
+          "tmutil",
+          "status"
+        ],
+        "exit_code": 0,
+        "stdout": "Backup session status:\n{\n    ClientID = \"com.apple.backupd\";\n    Percent = \"-1\";\n    Running = 0;\n}",
+        "stderr": ""
+      },
+      "sleep_prevention": {
+        "command": [
+          "pgrep",
+          "-x",
+          "caffeinate"
+        ],
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": ""
+      },
+      "running_user_applications": {
+        "source_command": [
+          "ps",
+          "-U",
+          "501",
+          "-o",
+          "comm="
+        ],
+        "exit_code": 0,
+        "names": [
+          "AXVisualSupportAgent.app",
+          "AccessibilityUIServer.app",
+          "AccessibilityVisualsAgent.app",
+          "AirPlayUIAgent.app",
+          "AppSSOAgent.app",
+          "BackgroundTaskManagementAgent.app",
+          "Batteries.app",
+          "Calendar.app",
+          "ChatGPT.app",
+          "Clock.app",
+          "Codex (Renderer).app",
+          "Codex (Service).app",
+          "Codex Computer Use.app",
+          "CodexCLI.app",
+          "ControlCenter.app",
+          "CoreLocationAgent.app",
+          "CoreServicesUIAgent.app",
+          "Dock.app",
+          "FindMy.app",
+          "Finder.app",
+          "Home.app",
+          "IMTransferAgent.app",
+          "Journal.app",
+          "Keychain Circle Notification.app",
+          "MenuBarAgent.app",
+          "Messages.app",
+          "NotificationCenter.app",
+          "Photos.app",
+          "Podcasts.app",
+          "PressAndHold.app",
+          "Python.app",
+          "Safari.app",
+          "Screen Time.app",
+          "Shortcuts.app",
+          "Siri AI.app",
+          "Siri.app",
+          "SoftwareUpdateNotificationManager.app",
+          "Stocks.app",
+          "SystemUIServer.app",
+          "Terminal.app",
+          "TextInputMenuAgent.app",
+          "TextInputSwitcher.app",
+          "UIKitSystem.app",
+          "VoiceMemos.app",
+          "WallpaperAgent.app",
+          "Wallspace.app",
+          "Weather.app",
+          "WiFiAgent.app",
+          "WindowManager.app",
+          "XProtect.app",
+          "Xcode.app",
+          "identityservicesd.app",
+          "imagent.app",
+          "privatecloudcomputed.app",
+          "sociallayerd.app"
+        ],
+        "scope": "user-owned processes with .app bundle paths; includes helper-hosted applications"
+      }
+    }
+  }
+}

@@ -1,0 +1,337 @@
+{
+  "schema_version": 1,
+  "run_index": 1,
+  "warmup": 1000,
+  "measured": 300000,
+  "trials": [
+    {
+      "trial": 1,
+      "arm": "direct",
+      "raw": "run01-trial01-direct.csv",
+      "stderr": "run01-trial01-direct.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message to echo"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 39708,
+        "p95_ns": 52417,
+        "p99_ns": 81083,
+        "p99_9_ns": 639500,
+        "mean_ns": 44908.06347666667,
+        "phase_elapsed_ns": 15060958708,
+        "operations_per_second": 19919.050693675137
+      }
+    },
+    {
+      "trial": 1,
+      "arm": "gateway",
+      "raw": "run01-trial01-gateway.csv",
+      "stderr": "run01-trial01-gateway.stderr",
+      "protocol_version": "2025-06-18",
+      "echo_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "echo_result_sha256": "1111bff6c9dffbca0a07dfc4cabd703e4619cdcdc687774fa3d185abde99c11c",
+      "summary": {
+        "samples": 300000,
+        "p50_ns": 250959,
+        "p95_ns": 306791,
+        "p99_ns": 517625,
+        "p99_9_ns": 1045125,
+        "mean_ns": 263777.44122,
+        "phase_elapsed_ns": 80555212584,
+        "operations_per_second": 3724.1537869094577
+      }
+    }
+  ],
+  "platform": {
+    "schema_version": 1,
+    "scope": "exploratory W2 macOS legacy-runtime result; does not score Linux gate",
+    "provider": "local laptop",
+    "host_label": "macOS local laptop, shared OS workload",
+    "os": "27.0",
+    "kernel": "27.0.0",
+    "architecture": "arm64",
+    "cpu_model": "Apple M4 Pro",
+    "logical_cpus": 12,
+    "memory_bytes": 25769803776,
+    "affinity_mode": "none",
+    "cpu_pinning": false,
+    "low_power_mode_probe": "Battery Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         0\n womp                 0\n networkoversleep     0\n sleep                1\n lessbright           1\n tcpkeepalive         1\n disksleep            10\nAC Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         10\n womp                 1\n networkoversleep     0\n sleep                1\n tcpkeepalive         1\n disksleep            10",
+    "power_source_probe": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=23396451)\t90%; charging; (no estimate) present: true",
+    "load_average_at_start": [
+      8.13232421875,
+      5.84033203125,
+      5.2177734375
+    ],
+    "recorded_utc": "2026-10-23T18:50:49Z",
+    "source_sha": "0fbc1648a22fb35cbfeaf56dc8db045261da8557",
+    "protocol_sha": "0fbc1648a22fb35cbfeaf56dc8db045261da8557",
+    "protocol_commit": "0fbc1648a22fb35cbfeaf56dc8db045261da8557",
+    "protocol_tag": "prereg-2026-10-14",
+    "source_worktree_dirty": true,
+    "benchmark_client_sha256": "8e7d637f40fae0ee19e04c9bd749ea5ef82f78d85f49ccbbe0fe78dc25f96d51",
+    "fixture_lock_sha256": "942703aa3f2c43391c2811942977fccfaac1488224e8170e64c42778b0e8b4eb",
+    "upstream_entry_sha256": "26eb2809baf531c3a54300e3af15bfdceb7b4de50e785ab8f2f4acf02cbce1fd",
+    "everything_version": "2026.7.4",
+    "gateway_sha256": "aa4fa40bb2e70a428ca044a987bd02410f00800fd27ca016d7cf1156219a0530",
+    "condition": {
+      "tool": "echo",
+      "payload_ascii_chars": 256,
+      "cache": "disabled",
+      "outstanding_requests": 1,
+      "warmup_per_arm": 1000,
+      "affinity": "none; platform cannot provide Linux taskset affinity",
+      "discarded_full_warmup": {
+        "per_stage": "one trial per arm before each A/A repetition and before W2",
+        "order": [
+          "direct",
+          "gateway"
+        ],
+        "warmup_per_arm": 1000,
+        "calls_per_arm": 300000,
+        "included_in_analysis": false,
+        "outputs": "discarded-warmup/",
+        "fresh_child_per_arm_trial": true
+      }
+    },
+    "scheduling_projection": {
+      "original_pilot_projection_hours": 0.8541666666666666,
+      "with_discarded_warmup_hours": 0.9395833333333333,
+      "scope": "linear scheduling estimate only; not a new measurement"
+    },
+    "readiness": {
+      "recorded_utc": "2026-10-23T18:50:50.438133+00:00",
+      "status": "pass",
+      "failure_reasons": [],
+      "spotlight_indexing": "disabled",
+      "spotlight_gate_definition": "mdutil enabled is conservatively blocked; mdutil does not prove current indexing work is idle",
+      "ac_power": true,
+      "low_power_mode": null,
+      "low_power_mode_note": "unverified if null; powermode is not silently interpreted as lowpowermode",
+      "thermal_state": 0,
+      "thermal_enum": {
+        "0": "nominal",
+        "1": "fair",
+        "2": "serious",
+        "3": "critical"
+      },
+      "top_note": "Single top snapshot requested; first-sample CPU values can be uninformative",
+      "probes": {
+        "spotlight": {
+          "command": [
+            "mdutil",
+            "-s",
+            "/"
+          ],
+          "exit_code": 0,
+          "stdout": "/:\n\tIndexing disabled.",
+          "stderr": ""
+        },
+        "pmset": {
+          "command": [
+            "pmset",
+            "-g"
+          ],
+          "exit_code": 0,
+          "stdout": "System-wide power settings:\nCurrently in use:\n standby              1\n Sleep On Power Button 1\n hibernatefile        /var/vm/sleepimage\n powernap             1\n networkoversleep     0\n disksleep            10\n sleep                1 (sleep prevented by powerd, runningboardd, coreaudiod, ChatGPT)\n hibernatemode        3\n ttyskeepawake        1\n displaysleep         10 (display sleep prevented by Antigravity)\n tcpkeepalive         1\n powermode            0\n womp                 1",
+          "stderr": ""
+        },
+        "power_source": {
+          "command": [
+            "pmset",
+            "-g",
+            "batt"
+          ],
+          "exit_code": 0,
+          "stdout": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=23396451)\t90%; charging; (no estimate) present: true",
+          "stderr": ""
+        },
+        "power_configuration": {
+          "command": [
+            "pmset",
+            "-g",
+            "custom"
+          ],
+          "exit_code": 0,
+          "stdout": "Battery Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         0\n womp                 0\n networkoversleep     0\n sleep                1\n lessbright           1\n tcpkeepalive         1\n disksleep            10\nAC Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         10\n womp                 1\n networkoversleep     0\n sleep                1\n tcpkeepalive         1\n disksleep            10",
+          "stderr": ""
+        },
+        "thermal_limits": {
+          "command": [
+            "pmset",
+            "-g",
+            "therm"
+          ],
+          "exit_code": 0,
+          "stdout": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+          "stderr": ""
+        },
+        "thermal_state": {
+          "command": [
+            "osascript",
+            "-l",
+            "JavaScript",
+            "-e",
+            "ObjC.import(\"Foundation\"); $.NSProcessInfo.processInfo.thermalState"
+          ],
+          "exit_code": 0,
+          "stdout": "0",
+          "stderr": ""
+        },
+        "top_cpu_consumers": {
+          "command": [
+            "top",
+            "-l",
+            "1",
+            "-o",
+            "cpu",
+            "-n",
+            "10",
+            "-stats",
+            "pid,command,cpu,threads,state"
+          ],
+          "exit_code": 0,
+          "stdout": "Processes: 602 total, 4 running, 1 stuck, 597 sleeping, 4642 threads \n2026/10/24 00:20:50\nLoad Avg: 8.13, 5.84, 5.22 \nCPU usage: 20.45% user, 14.2% sys, 65.52% idle \nSharedLibs: 795M resident, 148M data, 202M linkedit.\nMemRegions: 959220 total, 5703M resident, 262M private, 1588M shared.\nPhysMem: 23G used (3166M wired, 9746M compressor), 393M unused.\nVM: 348T vsize, 57G framework vsize, 34250(0) swapins, 222220(0) swapouts.\nNetworks: packets: 66556310/83G in, 33245311/32G out.\nDisks: 57186687/854G read, 68403275/1944G written.\n\nPID    COMMAND          %CPU #TH STATE   \n97618  amsaccountsd     0.0  3   sleeping\n97583  deleted_helper   0.0  2   sleeping\n97581  deleted          0.0  2   sleeping\n97547  networkservicepr 0.0  3   sleeping\n96350  Browser Helper ( 0.0  22  sleeping\n96144  ShareSheetUI     0.0  4   sleeping\n95616  zsh              0.0  1   sleeping\n95615  login            0.0  2   sleeping\n95602  ThemeWidgetContr 0.0  4   sleeping\n82337  TGOnDeviceInfere 0.0  3   sleeping",
+          "stderr": ""
+        },
+        "time_machine": {
+          "command": [
+            "tmutil",
+            "status"
+          ],
+          "exit_code": 0,
+          "stdout": "Backup session status:\n{\n    ClientID = \"com.apple.backupd\";\n    Percent = \"-1\";\n    Running = 0;\n}",
+          "stderr": ""
+        },
+        "sleep_prevention": {
+          "command": [
+            "pgrep",
+            "-x",
+            "caffeinate"
+          ],
+          "exit_code": 1,
+          "stdout": "",
+          "stderr": ""
+        },
+        "running_user_applications": {
+          "source_command": [
+            "ps",
+            "-U",
+            "501",
+            "-o",
+            "comm="
+          ],
+          "exit_code": 0,
+          "names": [
+            "AXVisualSupportAgent.app",
+            "AccessibilityUIServer.app",
+            "AirPlayUIAgent.app",
+            "Antigravity Helper (Renderer).app",
+            "Antigravity Helper.app",
+            "Antigravity.app",
+            "Arc.app",
+            "Batteries.app",
+            "Browser Helper (Renderer).app",
+            "Browser Helper.app",
+            "Calendar.app",
+            "ChatGPT.app",
+            "Clock.app",
+            "Code Helper.app",
+            "Codex (Renderer).app",
+            "Codex (Service).app",
+            "Codex Computer Use.app",
+            "CodexCLI.app",
+            "ControlCenter.app",
+            "CoreLocationAgent.app",
+            "CoreServicesUIAgent.app",
+            "Dock.app",
+            "Finder.app",
+            "Home.app",
+            "Journal.app",
+            "Keychain Circle Notification.app",
+            "Mail.app",
+            "MenuBarAgent.app",
+            "Messages.app",
+            "Microsoft PowerPoint.app",
+            "NotificationCenter.app",
+            "OpenCode Helper.app",
+            "OpenCode.app",
+            "Photos.app",
+            "Podcasts.app",
+            "PowerChime.app",
+            "PressAndHold.app",
+            "Preview.app",
+            "Python.app",
+            "Safari.app",
+            "Screen Time.app",
+            "Setup Assistant.app",
+            "Shortcuts.app",
+            "Siri AI.app",
+            "Siri.app",
+            "Stocks.app",
+            "System Settings.app",
+            "SystemUIServer.app",
+            "Terminal.app",
+            "TextInputMenuAgent.app",
+            "UIKitSystem.app",
+            "UniversalControl.app",
+            "Updater.app",
+            "UserNotificationCenter.app",
+            "Visual Studio Code.app",
+            "VoiceMemos.app",
+            "WallpaperAgent.app",
+            "Wallspace.app",
+            "Weather.app",
+            "WhatsApp.app",
+            "WiFiAgent.app",
+            "WidgetRenderer_Activities.app",
+            "WindowManager.app",
+            "Wispr Flow Helper (Renderer).app",
+            "Wispr Flow Helper.app",
+            "Wispr Flow.app",
+            "Xcode.app",
+            "identityservicesd.app",
+            "imagent.app",
+            "privatecloudcomputed.app"
+          ],
+          "scope": "user-owned processes with .app bundle paths; includes helper-hosted applications"
+        }
+      }
+    }
+  },
+  "gateway_sha256": "aa4fa40bb2e70a428ca044a987bd02410f00800fd27ca016d7cf1156219a0530",
+  "upstream_entry_sha256": "26eb2809baf531c3a54300e3af15bfdceb7b4de50e785ab8f2f4acf02cbce1fd",
+  "upstream_argv": [
+    "node",
+    "/Users/soumyajitghosh/Downloads/SQRing/tests/fixtures/mcp-everything/node_modules/@modelcontextprotocol/server-everything/dist/index.js"
+  ],
+  "client_cpu": null,
+  "affinity_mode": "none",
+  "affinity_note": "not available on this platform; CPU pinning not applied",
+  "driver_cpu": "unpinned",
+  "upstream_cpu": "unpinned"
+}

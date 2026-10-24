@@ -1,0 +1,11 @@
+{
+  "max_ns": 1955839,
+  "p50_ns": 39487,
+  "p95_ns": 50271,
+  "p99_9_ns": 586239,
+  "p99_ns": 74175,
+  "raw_csv": "/Volumes/T7 Shield/w2-macos-attempt3-2026-10-24-7wKfrJ/raw/gateway-aa-1/run01-trial02-direct.csv",
+  "samples": 300000,
+  "significant_figures": 3,
+  "unit": "nanoseconds"
+}

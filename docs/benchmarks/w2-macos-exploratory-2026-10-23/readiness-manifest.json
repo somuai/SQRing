@@ -1,0 +1,213 @@
+{
+  "environment_confirmation": {
+    "source": "user confirmation in this chat, 2026-10-23",
+    "declared_changes": ["Spotlight indexing disabled", "Low Power Mode off", "applications closed", "backups paused"],
+    "interpretation": "User attestation is recorded separately from probe results; the application-process list and unknown Low Power Mode probe are retained."
+  },
+  "readiness": {
+    "recorded_utc": "2026-10-23T12:52:39.567700+00:00",
+    "status": "pass",
+    "failure_reasons": [],
+    "spotlight_indexing": "disabled",
+    "spotlight_gate_definition": "mdutil enabled is conservatively blocked; mdutil does not prove current indexing work is idle",
+    "ac_power": true,
+    "low_power_mode": null,
+    "low_power_mode_note": "unverified if null; powermode is not silently interpreted as lowpowermode",
+    "thermal_state": 0,
+    "thermal_enum": {
+      "0": "nominal",
+      "1": "fair",
+      "2": "serious",
+      "3": "critical"
+    },
+    "top_note": "Single top snapshot requested; first-sample CPU values can be uninformative",
+    "probes": {
+      "spotlight": {
+        "command": [
+          "mdutil",
+          "-s",
+          "/"
+        ],
+        "exit_code": 0,
+        "stdout": "/:\n\tIndexing disabled.",
+        "stderr": ""
+      },
+      "pmset": {
+        "command": [
+          "pmset",
+          "-g"
+        ],
+        "exit_code": 0,
+        "stdout": "System-wide power settings:\nCurrently in use:\n standby              1\n Sleep On Power Button 1\n hibernatefile        /var/vm/sleepimage\n powernap             1\n networkoversleep     0\n disksleep            10\n sleep                1 (sleep prevented by powerd, coreaudiod, coreaudiod, coreaudiod, Arc, ChatGPT)\n hibernatemode        3\n ttyskeepawake        1\n displaysleep         10 (display sleep prevented by Antigravity, Arc)\n tcpkeepalive         1\n powermode            0\n womp                 1",
+        "stderr": ""
+      },
+      "power_source": {
+        "command": [
+          "pmset",
+          "-g",
+          "batt"
+        ],
+        "exit_code": 0,
+        "stdout": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=23396451)\t100%; charged; 0:00 remaining present: true",
+        "stderr": ""
+      },
+      "power_configuration": {
+        "command": [
+          "pmset",
+          "-g",
+          "custom"
+        ],
+        "exit_code": 0,
+        "stdout": "Battery Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         0\n womp                 0\n networkoversleep     0\n sleep                1\n lessbright           1\n tcpkeepalive         1\n disksleep            10\nAC Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         10\n womp                 1\n networkoversleep     0\n sleep                1\n tcpkeepalive         1\n disksleep            10",
+        "stderr": ""
+      },
+      "thermal_limits": {
+        "command": [
+          "pmset",
+          "-g",
+          "therm"
+        ],
+        "exit_code": 0,
+        "stdout": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "stderr": ""
+      },
+      "thermal_state": {
+        "command": [
+          "osascript",
+          "-l",
+          "JavaScript",
+          "-e",
+          "ObjC.import(\"Foundation\"); $.NSProcessInfo.processInfo.thermalState"
+        ],
+        "exit_code": 0,
+        "stdout": "0",
+        "stderr": ""
+      },
+      "top_cpu_consumers": {
+        "command": [
+          "top",
+          "-l",
+          "1",
+          "-o",
+          "cpu",
+          "-n",
+          "10",
+          "-stats",
+          "pid,command,cpu,threads,state"
+        ],
+        "exit_code": 0,
+        "stdout": "Processes: 859 total, 3 running, 856 sleeping, 4838 threads \n2026/10/23 18:22:39\nLoad Avg: 3.62, 2.38, 1.85 \nCPU usage: 29.90% user, 16.18% sys, 53.90% idle \nSharedLibs: 767M resident, 124M data, 171M linkedit.\nMemRegions: 809683 total, 6254M resident, 275M private, 2043M shared.\nPhysMem: 23G used (4243M wired, 8788M compressor), 104M unused.\nVM: 450T vsize, 57G framework vsize, 24597(0) swapins, 100584(0) swapouts.\nNetworks: packets: 59526214/75G in, 29778355/29G out.\nDisks: 52633510/783G read, 62945383/1776G written.\n\nPID    COMMAND          %CPU #TH STATE   \n98929  com.apple.geod   0.0  3   sleeping\n98347  sandboxd         0.0  3   sleeping\n97618  amsaccountsd     0.0  3   sleeping\n97612  audioanalyticsd  0.0  4   sleeping\n97601  trustd           0.0  2   sleeping\n97599  com.apple.quickl 0.0  5   sleeping\n97598  cloudd           0.0  4   sleeping\n97596  pkd              0.0  2   sleeping\n97594  secinitd         0.0  2   sleeping\n97592  geodMachServiceB 0.0  2   sleeping",
+        "stderr": ""
+      },
+      "time_machine": {
+        "command": [
+          "tmutil",
+          "status"
+        ],
+        "exit_code": 0,
+        "stdout": "Backup session status:\n{\n    ClientID = \"com.apple.backupd\";\n    Percent = \"-1\";\n    Running = 0;\n}",
+        "stderr": ""
+      },
+      "sleep_prevention": {
+        "command": [
+          "pgrep",
+          "-x",
+          "caffeinate"
+        ],
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": ""
+      },
+      "running_user_applications": {
+        "source_command": [
+          "ps",
+          "-U",
+          "501",
+          "-o",
+          "comm="
+        ],
+        "exit_code": 0,
+        "names": [
+          "AXVisualSupportAgent.app",
+          "AccessibilityUIServer.app",
+          "AccessibilityVisualsAgent.app",
+          "AirPlayUIAgent.app",
+          "Antigravity Helper (Renderer).app",
+          "Antigravity Helper.app",
+          "Antigravity.app",
+          "AppSSOAgent.app",
+          "Arc.app",
+          "BackgroundTaskManagementAgent.app",
+          "Batteries.app",
+          "Browser Helper (Renderer).app",
+          "Browser Helper.app",
+          "Calendar.app",
+          "ChatGPT.app",
+          "Clock.app",
+          "Code Helper.app",
+          "Codex (Renderer).app",
+          "Codex (Service).app",
+          "Codex Computer Use.app",
+          "CodexCLI.app",
+          "ControlCenter.app",
+          "CoreLocationAgent.app",
+          "CoreServicesUIAgent.app",
+          "Dock.app",
+          "Finder.app",
+          "Home.app",
+          "IMAutomaticHistoryDeletionAgent.app",
+          "IMTransferAgent.app",
+          "Journal.app",
+          "Keychain Circle Notification.app",
+          "Mail.app",
+          "MenuBarAgent.app",
+          "Messages.app",
+          "NotificationCenter.app",
+          "OpenCode Helper.app",
+          "OpenCode.app",
+          "Photos.app",
+          "Podcasts.app",
+          "PowerChime.app",
+          "PressAndHold.app",
+          "Preview.app",
+          "Python.app",
+          "Safari.app",
+          "Screen Time.app",
+          "Setup Assistant.app",
+          "Shortcuts.app",
+          "Siri AI.app",
+          "Siri.app",
+          "SoftwareUpdateNotificationManager.app",
+          "Stocks.app",
+          "System Settings.app",
+          "SystemUIServer.app",
+          "Terminal.app",
+          "TextInputMenuAgent.app",
+          "TextInputSwitcher.app",
+          "UIKitSystem.app",
+          "UniversalControl.app",
+          "Updater.app",
+          "UserNotificationCenter.app",
+          "Visual Studio Code.app",
+          "VoiceMemos.app",
+          "WallpaperAgent.app",
+          "Wallspace.app",
+          "Weather.app",
+          "WhatsApp.app",
+          "WiFiAgent.app",
+          "WidgetRenderer_Activities.app",
+          "WindowManager.app",
+          "Wispr Flow Helper (Renderer).app",
+          "Wispr Flow Helper.app",
+          "Wispr Flow.app",
+          "XProtect.app",
+          "Xcode.app",
+          "identityservicesd.app",
+          "imagent.app",
+          "privatecloudcomputed.app"
+        ],
+        "scope": "user-owned processes with .app bundle paths; includes helper-hosted applications"
+      }
+    }
+  }
+}

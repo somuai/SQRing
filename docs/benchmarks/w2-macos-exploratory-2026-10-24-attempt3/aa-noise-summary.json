@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "scope": "exploratory macOS A/A noise gate; not the registered Linux gate",
+  "cv_definition": "sample standard deviation / arithmetic mean across trial percentiles",
+  "limit_percent": 5.0,
+  "status": "fail",
+  "noisy_conditions": [
+    "direct:p99_ns",
+    "gateway:p99_ns"
+  ],
+  "rows": [
+    {
+      "arm": "direct",
+      "metric": "p50_ns",
+      "sample_count": 20,
+      "cv_percent": 1.4660375993578159,
+      "run1_median_ns": 40104.0,
+      "run2_median_ns": 40458.5,
+      "run_to_run_percent": 0.8839517255136542
+    },
+    {
+      "arm": "direct",
+      "metric": "p95_ns",
+      "sample_count": 20,
+      "cv_percent": 1.5437691642302138,
+      "run1_median_ns": 50062.5,
+      "run2_median_ns": 49833.0,
+      "run_to_run_percent": -0.45842696629213586
+    },
+    {
+      "arm": "direct",
+      "metric": "p99_ns",
+      "sample_count": 20,
+      "cv_percent": 7.25895339680786,
+      "run1_median_ns": 74333.5,
+      "run2_median_ns": 74166.5,
+      "run_to_run_percent": -0.22466317340095188
+    },
+    {
+      "arm": "direct",
+      "metric": "p99_9_ns",
+      "sample_count": 20,
+      "cv_percent": 2.7214322112962135,
+      "run1_median_ns": 585500.5,
+      "run2_median_ns": 567250.0,
+      "run_to_run_percent": -3.1170767574067004
+    },
+    {
+      "arm": "gateway",
+      "metric": "p50_ns",
+      "sample_count": 20,
+      "cv_percent": 0.4362937652766136,
+      "run1_median_ns": 185562.5,
+      "run2_median_ns": 184791.5,
+      "run_to_run_percent": -0.41549343213203027
+    },
+    {
+      "arm": "gateway",
+      "metric": "p95_ns",
+      "sample_count": 20,
+      "cv_percent": 1.2707736288423148,
+      "run1_median_ns": 210187.0,
+      "run2_median_ns": 208146.5,
+      "run_to_run_percent": -0.9708021904304309
+    },
+    {
+      "arm": "gateway",
+      "metric": "p99_ns",
+      "sample_count": 20,
+      "cv_percent": 6.774315938256159,
+      "run1_median_ns": 274042.0,
+      "run2_median_ns": 267167.0,
+      "run_to_run_percent": -2.5087395362754616
+    },
+    {
+      "arm": "gateway",
+      "metric": "p99_9_ns",
+      "sample_count": 20,
+      "cv_percent": 3.7270270708931172,
+      "run1_median_ns": 677937.0,
+      "run2_median_ns": 649375.5,
+      "run_to_run_percent": -4.213002093114849
+    }
+  ]
+}

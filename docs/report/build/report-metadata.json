@@ -1,0 +1,16 @@
+{
+  "authors": [
+    {"name": "Soumyajit Ghosh", "roll_number": "23051387"},
+    {"name": "Swaraj Namdeo", "roll_number": "23051475"},
+    {"name": "Dhruv Saxena", "roll_number": "23051742"},
+    {"name": "Himanshu Kumar Gupta", "roll_number": "23051422"},
+    {"name": "Arryansh Vashistha", "roll_number": "23051011"},
+    {"name": "Aritro Bose", "roll_number": "2328076"}
+  ],
+  "guide": "Dr. Vijay Kumar Meena",
+  "approved_pitch": null,
+  "evaluator_access": null,
+  "plagiarism_tool": "Turnitin",
+  "turnitin_report": null,
+  "ai_writing_policy": null
+}

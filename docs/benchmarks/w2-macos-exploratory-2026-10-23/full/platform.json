@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "scope": "exploratory W2 macOS legacy-runtime result; does not score Linux gate",
+  "provider": "local laptop",
+  "host_label": "macOS local laptop, shared OS workload",
+  "os": "27.0",
+  "kernel": "27.0.0",
+  "architecture": "arm64",
+  "cpu_model": "Apple M4 Pro",
+  "logical_cpus": 12,
+  "memory_bytes": 25769803776,
+  "affinity_mode": "none",
+  "cpu_pinning": false,
+  "low_power_mode_probe": "Battery Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         0\n womp                 0\n networkoversleep     0\n sleep                1\n lessbright           1\n tcpkeepalive         1\n disksleep            10\nAC Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         10\n womp                 1\n networkoversleep     0\n sleep                1\n tcpkeepalive         1\n disksleep            10",
+  "power_source_probe": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=23396451)\t33%; charging; 1:56 remaining present: true",
+  "load_average_at_start": [
+    7.173828125,
+    7.4169921875,
+    5.244140625
+  ],
+  "recorded_utc": "2026-10-23T09:18:40Z",
+  "source_sha": "9d1355d6254cf12d244b6e1a5ff4ca7dbfbd69bb",
+  "protocol_sha": "452f8e6e7c82191525872c8a8411bfd40f6258cf",
+  "protocol_tag": "prereg-2026-10-14-4-g452f8e6",
+  "source_worktree_dirty": true,
+  "benchmark_client_sha256": "8e7d637f40fae0ee19e04c9bd749ea5ef82f78d85f49ccbbe0fe78dc25f96d51",
+  "fixture_lock_sha256": "942703aa3f2c43391c2811942977fccfaac1488224e8170e64c42778b0e8b4eb",
+  "upstream_entry_sha256": "26eb2809baf531c3a54300e3af15bfdceb7b4de50e785ab8f2f4acf02cbce1fd",
+  "everything_version": "2026.7.4",
+  "gateway_sha256": "aa4fa40bb2e70a428ca044a987bd02410f00800fd27ca016d7cf1156219a0530",
+  "condition": {
+    "tool": "echo",
+    "payload_ascii_chars": 256,
+    "cache": "disabled",
+    "outstanding_requests": 1,
+    "warmup_per_arm": 1000,
+    "affinity": "none; platform cannot provide Linux taskset affinity"
+  }
+}

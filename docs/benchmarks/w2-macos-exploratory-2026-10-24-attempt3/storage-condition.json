@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "attempt": 3,
+  "protocol_commit": "0fbc1648a22fb35cbfeaf56dc8db045261da8557",
+  "raw_output_device": "T7 Shield external SSD",
+  "raw_output_mount": "/Volumes/T7 Shield",
+  "filesystem": "ExFAT",
+  "connection": "USB",
+  "read_only": false,
+  "observed_free_bytes_before_launch": 655551365120,
+  "device_details_source": "../storage-before.plist",
+  "change_from_attempts_1_and_2": "Raw CSVs and gateway audit stderr now go directly to the external SSD instead of the internal system volume.",
+  "authorization": "User explicitly requested SSD storage and attempt 3.",
+  "comparison_limit": "This is a changed output-storage condition, not a controlled measurement of SSD effects. No causal storage-performance claim follows from comparing the attempts.",
+  "procedure": "Existing full-sized A/A repetitions, discarded full-length warm-up pair before each repetition, eight-CV hard gate and conditional single W2 execution are unchanged. No new continuous telemetry was added.",
+  "internal_disk_note": "The internal system volume still had only about 5.5 GiB free before launch; raw output relocation does not expand macOS system-volume or swap headroom. No files were deleted."
+}

@@ -1,0 +1,237 @@
+{
+  "schema_version": 1,
+  "attempt": 2,
+  "status": "fail",
+  "scope": "exploratory macOS A/A only; no W2 overhead result",
+  "source_sha": "0fbc1648a22fb35cbfeaf56dc8db045261da8557",
+  "protocol_commit": "0fbc1648a22fb35cbfeaf56dc8db045261da8557",
+  "source_worktree_dirty": true,
+  "started_utc": "2026-10-23T18:50:50.489286+00:00",
+  "finished_utc": "2026-10-23T19:27:00.953872+00:00",
+  "elapsed_seconds": 2170.464586,
+  "elapsed_definition": "attempt registry begin to gate result; includes discarded pairs, excludes initial builds and final checksum writing",
+  "measured_calls": 12000000,
+  "discarded_calls": 1200000,
+  "rows": [
+    {
+      "arm": "direct",
+      "metric": "p50_ns",
+      "sample_count": 20,
+      "cv_percent": 1.4590417257942598,
+      "run1_median_ns": 40625.0,
+      "run2_median_ns": 41437.0,
+      "run_to_run_percent": 1.9987692307692262
+    },
+    {
+      "arm": "direct",
+      "metric": "p95_ns",
+      "sample_count": 20,
+      "cv_percent": 11.918864926085798,
+      "run1_median_ns": 50625.0,
+      "run2_median_ns": 61375.0,
+      "run_to_run_percent": 21.23456790123457
+    },
+    {
+      "arm": "direct",
+      "metric": "p99_ns",
+      "sample_count": 20,
+      "cv_percent": 20.0014902355893,
+      "run1_median_ns": 74458.0,
+      "run2_median_ns": 102416.5,
+      "run_to_run_percent": 37.54935668430524
+    },
+    {
+      "arm": "direct",
+      "metric": "p99_9_ns",
+      "sample_count": 20,
+      "cv_percent": 10.710236501860042,
+      "run1_median_ns": 624729.5,
+      "run2_median_ns": 732854.0,
+      "run_to_run_percent": 17.30741064732817
+    },
+    {
+      "arm": "gateway",
+      "metric": "p50_ns",
+      "sample_count": 20,
+      "cv_percent": 2.481702987514913,
+      "run1_median_ns": 246791.5,
+      "run2_median_ns": 257521.0,
+      "run_to_run_percent": 4.347597060676733
+    },
+    {
+      "arm": "gateway",
+      "metric": "p95_ns",
+      "sample_count": 20,
+      "cv_percent": 14.258534711195983,
+      "run1_median_ns": 283125.0,
+      "run2_median_ns": 357437.5,
+      "run_to_run_percent": 26.247240618101554
+    },
+    {
+      "arm": "gateway",
+      "metric": "p99_ns",
+      "sample_count": 20,
+      "cv_percent": 20.053873370767306,
+      "run1_median_ns": 466374.5,
+      "run2_median_ns": 656833.0,
+      "run_to_run_percent": 40.83810328394883
+    },
+    {
+      "arm": "gateway",
+      "metric": "p99_9_ns",
+      "sample_count": 20,
+      "cv_percent": 32.614926125186436,
+      "run1_median_ns": 1099000.5,
+      "run2_median_ns": 1697999.5,
+      "run_to_run_percent": 54.503978842593796
+    }
+  ],
+  "failed_cv_contributors": [
+    {
+      "arm": "direct",
+      "metric": "p95_ns",
+      "top_trials": [
+        {
+          "repetition": 2,
+          "trial": 9,
+          "value_ns": 67917,
+          "squared_deviation_share_percent": 16.418082173752982
+        },
+        {
+          "repetition": 2,
+          "trial": 8,
+          "value_ns": 66500,
+          "squared_deviation_share_percent": 12.714916380456982
+        },
+        {
+          "repetition": 1,
+          "trial": 10,
+          "value_ns": 66167,
+          "squared_deviation_share_percent": 11.913245864918439
+        }
+      ]
+    },
+    {
+      "arm": "direct",
+      "metric": "p99_ns",
+      "top_trials": [
+        {
+          "repetition": 1,
+          "trial": 10,
+          "value_ns": 132208,
+          "squared_deviation_share_percent": 28.40268736840442
+        },
+        {
+          "repetition": 2,
+          "trial": 6,
+          "value_ns": 112541,
+          "squared_deviation_share_percent": 8.01104687911982
+        },
+        {
+          "repetition": 2,
+          "trial": 9,
+          "value_ns": 112333,
+          "squared_deviation_share_percent": 7.862131269888458
+        }
+      ]
+    },
+    {
+      "arm": "direct",
+      "metric": "p99_9_ns",
+      "top_trials": [
+        {
+          "repetition": 2,
+          "trial": 8,
+          "value_ns": 826916,
+          "squared_deviation_share_percent": 18.54506789152667
+        },
+        {
+          "repetition": 2,
+          "trial": 9,
+          "value_ns": 800292,
+          "squared_deviation_share_percent": 12.097074455965911
+        },
+        {
+          "repetition": 2,
+          "trial": 6,
+          "value_ns": 787208,
+          "squared_deviation_share_percent": 9.431173142475815
+        }
+      ]
+    },
+    {
+      "arm": "gateway",
+      "metric": "p95_ns",
+      "top_trials": [
+        {
+          "repetition": 2,
+          "trial": 2,
+          "value_ns": 420834,
+          "squared_deviation_share_percent": 22.35297806570797
+        },
+        {
+          "repetition": 2,
+          "trial": 5,
+          "value_ns": 406916,
+          "squared_deviation_share_percent": 16.316792135179426
+        },
+        {
+          "repetition": 1,
+          "trial": 3,
+          "value_ns": 274917,
+          "squared_deviation_share_percent": 6.201374409781116
+        }
+      ]
+    },
+    {
+      "arm": "gateway",
+      "metric": "p99_ns",
+      "top_trials": [
+        {
+          "repetition": 2,
+          "trial": 5,
+          "value_ns": 782333,
+          "squared_deviation_share_percent": 18.525553214625404
+        },
+        {
+          "repetition": 1,
+          "trial": 10,
+          "value_ns": 745875,
+          "squared_deviation_share_percent": 12.747978177557812
+        },
+        {
+          "repetition": 2,
+          "trial": 4,
+          "value_ns": 723000,
+          "squared_deviation_share_percent": 9.6726094293923
+        }
+      ]
+    },
+    {
+      "arm": "gateway",
+      "metric": "p99_9_ns",
+      "top_trials": [
+        {
+          "repetition": 2,
+          "trial": 5,
+          "value_ns": 2397292,
+          "squared_deviation_share_percent": 20.01927287294903
+        },
+        {
+          "repetition": 2,
+          "trial": 4,
+          "value_ns": 2381500,
+          "squared_deviation_share_percent": 19.346623204078206
+        },
+        {
+          "repetition": 1,
+          "trial": 10,
+          "value_ns": 2318791,
+          "squared_deviation_share_percent": 16.78902159746495
+        }
+      ]
+    }
+  ],
+  "interpretation": "Squared-deviation shares are arithmetic contributors, not causal attribution.",
+  "w2_started": false
+}

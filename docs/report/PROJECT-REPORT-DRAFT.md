@@ -22,8 +22,10 @@ its hybrid method did not meet the pre-registered improvement bar. These
 measure different stages; they do not establish end-to-end agent superiority.
 [ledger: Goal 12 processed all 2,486 benchmark questions] [ledger: W3 committed-evaluator rerun]
 
-The direct-versus-gateway overhead experiment and the T9 Linux latency
-diagnosis remain unmeasured under their registered protocols. Historical
+The direct-versus-gateway overhead experiment did not start after three
+exploratory Mac A/A attempts failed the eight-CV gate; it is not measurable
+on this host under this procedure. The registered Linux W2 gate and T9
+latency diagnosis remain unmeasured under their registered protocols. Historical
 Redis p99.9 comparisons favor the Tokio/epoll client in the recorded
 conditions, and Dragonfly repeated measurements reversed the apparent
 winner. The report preserves those results rather than making an
@@ -249,7 +251,7 @@ condition passed. “Pending” is not failure or success. [protocol: Historical
 <!-- quantitative-claims:begin -->
 | Gate | Registered threshold or decision rule | Observed result | Status and evidence |
 |---|---|---|---|
-| W2 direct/gateway uncached overhead | Median paired p50 added latency ≤250 µs; median paired p99 ≤1 ms; no mismatched successful results. [protocol: Acceptance targets: median paired p50] | Full paired Linux measurement not run. [ledger: T9 is pending] | **Pending**; no low-overhead claim. [ledger: T9 is pending] |
+| W2 direct/gateway uncached overhead | Median paired p50 added latency ≤250 µs; median paired p99 ≤1 ms; no mismatched successful results. [protocol: Acceptance targets: median paired p50] | Three exploratory Mac A/A attempts failed the eight-CV gate; W2 never started. [ledger: W2 is not measurable on this Mac under the three-attempt exploratory procedure] | **Not measurable on this host under this procedure**; registered Linux gate pending; no overhead claim. [ledger: T9 is pending] |
 | W3 hybrid non-inferiority, k=20 | Recall and nDCG each no worse than the stronger baseline by >0.01 absolute. [protocol: Primary gate at k=20] | Hybrid−dense Recall +0.0062; nDCG −0.0042. [ledger: W3 committed-evaluator rerun] | **Pass** for this local retrieval corpus only. [ledger: W3 committed-evaluator rerun] |
 | W3 improvement claim, k=20 | nDCG gain ≥0.02 and paired bootstrap CI above zero. [protocol: 95% CI above zero] | Hybrid−dense nDCG −0.0042, CI [−0.0170,+0.0083]. [ledger: W3 LongMemEval session retrieval] | **Fail**; do not say hybrid improves quality. [ledger: W3 committed-evaluator rerun] |
 | E scripted scenarios | All prescribed restart, cache, tamper and unchanged-tool checks. [protocol: Functional gates: all scripted stored facts] | One scripted smoke artifact exists; registered 30-trial scenario suite is not complete. [ledger: Scripted local MCP scenario smoke] | **Pending** for the registered gate. [ledger: Scripted local MCP scenario smoke] |
@@ -347,9 +349,23 @@ that real-question retrieval quality is 0.997. [ledger: Exploratory round-2 synt
 
 ### 7.5 W2 gateway overhead and live before/after
 
-[Pending paired direct/gateway measurement under the registered workload.]
-Include cold miss, warm hit, upstream calls avoided, and errors only when raw
-artifacts exist. For S1/S3/S4 live sessions, distinguish real Codex from
+Three permitted Mac A/A attempts completed, but each failed the eight-CV
+repeatability gate before W2. W2 is not measurable on this host under this
+procedure; its registered Linux gate is pending. We report no measured
+gateway overhead and make no `io_uring`-versus-epoll performance claim.
+The first attempt used the original procedure with Spotlight enabled. The
+second used a disclosed discarded full-length warm-up pair with Spotlight
+disabled; the third followed a restart and wrote raw output to an external
+SSD. Runner/client and unrelated edits remained uncommitted in attempt 3.
+Neither change isolates a noise cause. [ledger: W2 is not measurable on this Mac under the three-attempt exploratory procedure]
+
+| Attempt | Direct CV p50 / p95 / p99 / p99.9 | Gateway CV p50 / p95 / p99 / p99.9 | Gate result |
+|---|---|---|---|
+| 1 | 1.13% / 0.73% / 3.10% / 1.20% | 0.66% / 6.04% / 8.49% / 3.67% | Fail; gateway p95 and p99. [ledger: W2 macOS exploratory A/A attempt 1 failed its noise gate] |
+| 2 | 1.46% / 11.92% / 20.00% / 10.71% | 2.48% / 14.26% / 20.05% / 32.61% | Fail; six CVs. [ledger: W2 macOS exploratory A/A attempt 2 failed six of eight noise gates] |
+| 3 | 1.47% / 1.54% / 7.26% / 2.72% | 0.44% / 1.27% / 6.77% / 3.73% | Fail; direct and gateway p99. [ledger: W2 is not measurable on this Mac under the three-attempt exploratory procedure] |
+
+For S1/S3/S4 live sessions, distinguish real Codex from
 scripted-client transcripts and mark unavailable token counts "not measured."
 
 A [local live-client investigation](../benchmarks/phase-d-codex-e2e-2026-10-15.md)
@@ -486,8 +502,13 @@ approved in this checkout.
 
 ## 12. Conclusion — estimated 1 page
 
-[Fill after W2/W3, CI, and demo verification. Summarize what worked, what
-measured worse, and what remained unmeasured. Avoid a winner-takes-all claim.]
+CI correctness and conformance passed on the tagged candidate and local W3
+retrieval met its non-inferiority gate without showing the registered hybrid
+improvement. The three Mac A/A attempts failed the eight-CV repeatability
+gate; W2 never ran and is not measurable on this host under this procedure.
+The Linux W2 and T9 performance gates remain pending. We make no gateway-
+overhead or `io_uring`-versus-epoll performance claim from them.
+[ledger: Final exact-commit CI at 224e326] [ledger: W3 committed-evaluator rerun] [ledger: W2 is not measurable on this Mac under the three-attempt exploratory procedure] [ledger: T9 is pending]
 
 ## Bibliography and primary-source check
 

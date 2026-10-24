@@ -1,0 +1,11 @@
+{
+  "max_ns": 4689919,
+  "p50_ns": 247167,
+  "p95_ns": 282879,
+  "p99_9_ns": 1042431,
+  "p99_ns": 454399,
+  "raw_csv": "/Users/soumyajitghosh/SQRing-private-evidence/w2-macos-attempt2-2026-10-24-dCX56f/gateway-aa-1/run01-trial07-gateway.csv",
+  "samples": 300000,
+  "significant_figures": 3,
+  "unit": "nanoseconds"
+}

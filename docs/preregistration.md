@@ -248,3 +248,19 @@ unstable; registered buffers, SQPOLL and zero-copy did not justify defaults.
   raw samples outside Git and report every attempt in compact summaries.
   The registered Linux gate remains pending; this condition is exploratory
   and supports no io_uring-versus-epoll claim.
+- 2026-10-24: The third and final permitted A/A attempt on the local Mac
+  completed two full repetitions and failed the existing eight-CV gate.
+  In p50/p95/p99/p99.9 order, direct CVs were
+  1.47%/1.54%/7.26%/2.72%; gateway CVs were
+  0.44%/1.27%/6.77%/3.73%. Both p99 CVs exceeded 5%, so W2 did not start.
+  Attempts 1 and 2 remain recorded as failures under their respective
+  disclosed procedures; all three allowed attempts on this host are now
+  exhausted. We report W2 as "not measurable on this host under this
+  procedure". Attempt 3 followed a Mac restart and placed raw output on
+  the external T7 Shield SSD; runner/client and unrelated report edits
+  remained uncommitted. These conditions are recorded, not isolated causes
+  of the observed variation. No trial was replaced, no threshold or
+  hypothesis changed, and no gateway-overhead or io_uring-versus-epoll
+  performance result is inferred. The registered Linux W2 gate remains
+  pending. Compact manifests, all eight exact CVs, and raw-file hashes are
+  recorded in the attempt-3 results directory; raw samples remain outside Git.

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - codex/phase-a-recovery-checkpoint
+      - codex/code-mode-candidate
   workflow_dispatch:
 
 permissions:
@@ -31,6 +32,40 @@ jobs:
           cargo test --locked --features goal7-security-test
           --test goal7_security real_disallowed_nop_is_rejected_before_kernel_submission
           -- --exact --nocapture --test-threads=1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          update-environment: false
+        id: fixture-python
+      - name: Install the Linux worker namespace launcher
+        run: sudo apt-get install -y bubblewrap
+      - name: Qualify Code Mode against the selected gateway driver
+        shell: bash
+        env:
+          FIXTURE_PYTHON: ${{ steps.fixture-python.outputs.python-path }}
+          EXPECTED_DRIVER: ${{ matrix.driver == 'io-uring-runtime' && 'restricted-uring' || 'forced-legacy' }}
+          MONOIO_FORCE_LEGACY_DRIVER: ${{ matrix.driver == 'legacy-runtime' && '1' || '0' }}
+        run: |
+          mkdir -p code-mode-qualification
+          {
+            git rev-parse HEAD
+            uname -a
+            rustc --version --verbose
+            echo "expected_driver=$EXPECTED_DRIVER"
+          } > code-mode-qualification/platform.txt
+          "$FIXTURE_PYTHON" -m venv "$RUNNER_TEMP/code-mode-fixture"
+          py="$RUNNER_TEMP/code-mode-fixture/bin/python"
+          "$py" -m pip install --require-hashes -r demo/code_mode/requirements-fixture.txt
+          cargo build --locked --bin iouring-mcp-redis
+          bin="$PWD/target/debug/iouring-mcp-redis"
+          bash scripts/run-code-mode-linux-qualification.sh \
+            "$py" "$bin" "$EXPECTED_DRIVER" code-mode-qualification
+      - name: Retain Code Mode qualification metadata
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: code-mode-qualification-${{ matrix.driver }}
+          path: code-mode-qualification/
       - name: Shards, 100-run chaos, and persistent recovery
         run: |
           cargo test --locked -p sqring-shard --no-default-features --features ${{ matrix.driver }} -- --nocapture

@@ -999,6 +999,7 @@ name = "iouring-mcp-redis"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "flume",
  "futures-lite",
  "hdrhistogram",

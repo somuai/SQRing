@@ -1,0 +1,5 @@
+# Code Mode paired analysis contract
+
+This implements one part of the [publication protocol](../benchmarks/code-mode-evaluation.md). Keep the frozen schedule separate from observed records; every planned attempt needs exactly one terminal record, even on timeout. The runner or reviewer supplies oracle-checked correctness rather than scoring from model self-reports. A caller chooses one workload stratum and a declared independent unit. Do not pool unrelated strata or treat repeated attempts within a unit as independent.
+
+Contrast A/B, C/B and C/D. Summarize the mean of paired differences, weighting independent units equally and averaging blocks within each unit. Resample units with replacement for percentile intervals. Report token pairs with missing usage separately, withhold the token interval whenever any scheduled pair has missing usage, and never turn the analysis into an adoption decision. Keep threshold registration and raw provider data out of the analyzer. Do not use all-attempt termination time alone to represent successful-task latency.

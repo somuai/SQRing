@@ -60,6 +60,7 @@ impl AuditSink for StderrAuditSink {
             "caller":entry.caller, "correlation_id":entry.correlation_id,
             "tool":entry.tool, "arguments":entry.arguments,
             "status":entry.outcome.status(),
+            "interrupted":entry.outcome == AuditOutcome::Interrupted,
             "source":match entry.source { AuditSource::Upstream => "upstream", AuditSource::Cache => "cache", AuditSource::Gateway => "gateway", AuditSource::Native => "native" },
         });
         let mut stderr = std::io::stderr().lock();

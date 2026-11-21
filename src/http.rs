@@ -39,6 +39,10 @@ const SSE_STREAM_LIFETIME: Duration = Duration::from_millis(250);
 
 type HttpResponse = Response<Payload<Vec<u8>>>;
 
+#[cfg(feature = "code-mode-modern-http")]
+#[path = "http_modern.rs"]
+mod modern;
+
 #[derive(Clone)]
 struct ServerState {
     memory: ShardedMemory,
@@ -46,6 +50,8 @@ struct ServerState {
     sessions: Rc<RefCell<HashMap<String, String>>>,
     allowed_origins: Rc<HashSet<String>>,
     active_sse_streams: Rc<Cell<usize>>,
+    #[cfg(feature = "code-mode-modern-http")]
+    modern_fixture: bool,
 }
 
 impl ServerState {
@@ -60,6 +66,8 @@ impl ServerState {
                 format!("http://localhost:{port}"),
             ])),
             active_sse_streams: Rc::new(Cell::new(0)),
+            #[cfg(feature = "code-mode-modern-http")]
+            modern_fixture: false,
         }
     }
 
@@ -128,6 +136,11 @@ pub async fn serve(listen_addr: &str) -> io::Result<()> {
     let listener = TcpListener::bind(listen_addr)?;
     let local_addr = listener.local_addr()?;
     let state = ServerState::new(local_addr, memory);
+    #[cfg(feature = "code-mode-modern-http")]
+    let state = ServerState {
+        modern_fixture: local_addr.ip().is_loopback(),
+        ..state
+    };
     eprintln!("SQRing Streamable HTTP listening on http://{local_addr}{MCP_ENDPOINT}");
 
     loop {
@@ -433,6 +446,11 @@ async fn handle_post(parts: Parts, payload: Payload, state: &ServerState) -> Htt
         Ok(message) => message,
         Err(error) => return json_rpc_error_response(StatusCode::BAD_REQUEST, error),
     };
+
+    #[cfg(feature = "code-mode-modern-http")]
+    if state.modern_fixture && modern::is_candidate(&parts.headers, &message) {
+        return modern::handle(&parts.headers, &message, state).await;
+    }
 
     if contains_initialize(&message) {
         if parts.headers.contains_key("mcp-session-id") {
@@ -745,9 +763,13 @@ fn is_json_rpc_response(message: &Value) -> bool {
 }
 
 fn json_response(body: Value) -> HttpResponse {
+    json_response_with_status(StatusCode::OK, body)
+}
+
+fn json_response_with_status(status: StatusCode, body: Value) -> HttpResponse {
     let serialized = serde_json::to_vec(&body).expect("JSON values serialize");
     Response::builder()
-        .status(StatusCode::OK)
+        .status(status)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::CONNECTION, "close")
         .body(Payload::Fixed(FixedPayload::new(serialized)))

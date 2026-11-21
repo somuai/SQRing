@@ -1,0 +1,7 @@
+# Fixture executor: a guest proposes, the broker authorizes
+
+Extend the [existing experiment](code-mode.md) without changing the server. Run a reviewed JavaScript decision function in a fresh QuickJS context inside a disposable worker process. No Python callables, stdlib modules, files, network, subprocess APIs, environment or credentials are bound to the guest. The worker shell is trusted; engine vulnerabilities and OS-level containment are outside this fixture test. Do not accept remote programs or real tenant data.
+
+Use a two-step message protocol rather than a live RPC binding. The host searches for the authorized fixture title. The guest sees synthetic rows and proposes either a terminal status or a selected ID. The broker independently enforces exact uniqueness and grants at most one detail read for that ID. The guest projects detail fields; the broker validates the final answer. No caller-selected endpoint, arbitrary tool name, retries or writes. A new context per phase costs startup time; that is acceptable for correctness, not assumed acceptable for production.
+
+Apply engine heap, stack and CPU limits, parent wall timeout, bounded source/input/returned text and fixed-size stderr diagnostics. Keep the existing direct fixture oracle and check all real gateway audit dispositions. Do not use Node vm or run generated JS directly in a shell. A Cloudflare-hosted executor remains a separate adapter experiment.

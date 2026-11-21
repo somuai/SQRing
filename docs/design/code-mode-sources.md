@@ -1,0 +1,15 @@
+# Cloudflare Code Mode: what the sources establish
+
+The key distinction is where the tool catalog lives. Replacing many MCP tools with one tool is not by itself enough to keep their schemas out of the model's context.
+
+| Pattern | What the model sees | Where the work happens |
+| --- | --- | --- |
+| Original client-side experiment | A typed interface for the connected tools. | The agent's sandbox runs generated JavaScript and calls the supervisor through bindings. Intermediate results can pass directly between calls without a model turn. [Original article](https://blog.cloudflare.com/code-mode/) |
+| Server-side wrapper for an existing MCP server | One `code` tool **whose description still contains types for every upstream tool**. | The server runs the program and dispatches each method to its upstream handler. Cloudflare recommends this for a manageable catalog. [SDK guide](https://developers.cloudflare.com/agents/model-context-protocol/guides/build-codemode-mcp-server/) |
+| Server-side publisher for a large OpenAPI catalog | Two fixed tools, `search` and `execute`; selected schema details arrive on demand. | Search inspects the specification without API access; execute receives a host-provided request function and can filter, paginate, or combine results. [Cloudflare API implementation](https://blog.cloudflare.com/code-mode-mcp/) · [SDK guide](https://developers.cloudflare.com/agents/model-context-protocol/guides/build-codemode-mcp-server/) |
+
+**Evidence limit.** Cloudflare reports about 1,000 tokens for its two tool definitions versus 1.17 million for an equivalent per-operation catalog, counted with tiktoken. That comparison measures the advertised interface for Cloudflare's API. It does not count subsequent discovery results, generated programs, results, or retries, and is not a latency, task-success, or SQRing measurement. [Cloudflare's comparison](https://blog.cloudflare.com/code-mode-mcp/)
+
+**Execution boundary.** Cloudflare's executor creates an isolated Worker per execution pass and blocks outbound network access by default. Connector calls cross into host code; credentials stay there. This is not blanket authorization for operations inside a program: the publisher guide places permission checks and required approvals in the host callback or upstream handler, before side effects. Data returned from those handlers remains visible to the program. [Executor documentation](https://developers.cloudflare.com/agents/tools/codemode/how-it-works/) · [Publisher security guidance](https://developers.cloudflare.com/agents/model-context-protocol/guides/build-codemode-mcp-server/)
+
+**Implication for SQRing (inference).** Distinguish catalog compression, fewer model turns, and fewer upstream calls. A program that chains three uncached operations can reduce model turns while still making three upstream calls. To evaluate a read-only example, record the advertised tool definitions, total tokens over the whole task, model turns, and audited upstream calls separately. Code Mode is not evidence of a cache hit.

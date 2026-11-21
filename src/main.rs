@@ -71,6 +71,7 @@ enum GatewayUpstream {
 
 struct GatewayOptions {
     upstream: GatewayUpstream,
+    abort_on_signal: bool,
     cache_agent_id: String,
     cache_policies: HashMap<String, CachePolicy>,
     persistence_directory: Option<PathBuf>,
@@ -414,7 +415,19 @@ async fn run_gateway_stdio(options: GatewayOptions) -> Result<(), String> {
                     cache_agent_id: cache_agent_id.clone(),
                     correlation_id: uuid::Uuid::new_v4().to_string(),
                 };
-                match gateway.handle(message.clone(), &context).await {
+                let result = if options.abort_on_signal {
+                    monoio::select! {
+                        _ = signal_rx.recv_async() => None,
+                        result = gateway.handle(message.clone(), &context) => Some(result),
+                    }
+                } else {
+                    Some(gateway.handle(message.clone(), &context).await)
+                };
+                let Some(result) = result else {
+                    received_signal = true;
+                    break;
+                };
+                match result {
                     Ok(messages) => {
                         for message in messages {
                             println!("{message}");
@@ -449,7 +462,9 @@ async fn run_gateway_stdio(options: GatewayOptions) -> Result<(), String> {
                 .map_err(|error| error.to_string())?;
         }
     }
-    if received_signal {
+    if received_signal && options.abort_on_signal {
+        eprintln!("SQRing cooperative gateway shutdown complete");
+    } else if received_signal {
         eprintln!("SQRing graceful shutdown drained gateway calls and flushed native WAL");
     }
     Ok(())
@@ -487,6 +502,7 @@ fn parse_gateway_options(args: Vec<String>) -> Result<GatewayOptions, String> {
     let mut args = args.into_iter();
     let mut upstream = None;
     let mut upstream_args = Vec::new();
+    let mut abort_on_signal = false;
     let mut cache_agent_id = "sqring-gateway".to_string();
     let mut cache_policies = HashMap::new();
     let mut persistence_directory = None;
@@ -497,6 +513,7 @@ fn parse_gateway_options(args: Vec<String>) -> Result<GatewayOptions, String> {
 
     while let Some(argument) = args.next() {
         match argument.as_str() {
+            "--gateway-abort-on-signal" if !abort_on_signal => abort_on_signal = true,
             "--gateway-upstream-stdio" => {
                 let program = args
                     .next()
@@ -599,6 +616,15 @@ fn parse_gateway_options(args: Vec<String>) -> Result<GatewayOptions, String> {
     }
 
     let mut upstream = upstream.ok_or_else(|| "a gateway upstream is required".to_string())?;
+    if abort_on_signal
+        && (!matches!(&upstream, GatewayUpstream::Stdio { .. })
+            || persistence_directory.is_some()
+            || !cache_policies.is_empty())
+    {
+        return Err(
+            "--gateway-abort-on-signal requires an ephemeral uncached stdio upstream".into(),
+        );
+    }
     match &mut upstream {
         GatewayUpstream::Stdio { args, .. } => *args = upstream_args,
         GatewayUpstream::Http { .. } if !upstream_args.is_empty() => {
@@ -608,6 +634,7 @@ fn parse_gateway_options(args: Vec<String>) -> Result<GatewayOptions, String> {
     }
     Ok(GatewayOptions {
         upstream,
+        abort_on_signal,
         cache_agent_id,
         cache_policies,
         persistence_directory,
@@ -782,6 +809,7 @@ mod tests {
                 if matches!(options.upstream, GatewayUpstream::Stdio { ref program, ref args }
                     if program == "node" && args == &["server.js"])
                     && options.cache_policies.len() == 1
+                    && !options.abort_on_signal
                     && options.persistence_directory.as_deref()
                         == Some(std::path::Path::new("/tmp/sqring-native"))
                     && options.shard_count == std::num::NonZeroUsize::new(4)
@@ -789,6 +817,33 @@ mod tests {
                     && options.max_total_records == Some(1000)
                     && options.max_total_bytes == Some(1001)
         ));
+    }
+
+    #[test]
+    fn cooperative_abort_requires_ephemeral_uncached_stdio() {
+        let run = |args: &[&str]| parse_run_mode(args.iter().copied().map(str::to_owned));
+        assert!(matches!(
+            run(&["--gateway-upstream-stdio", "fixture", "--gateway-abort-on-signal"]),
+            Ok(RunMode::Gateway(options)) if options.abort_on_signal
+        ));
+        for extra in [
+            ["--native-memory-dir", "/tmp/sqring-native"],
+            ["--gateway-cache-tool", "echo=5000"],
+        ] {
+            let mut args = vec![
+                "--gateway-upstream-stdio",
+                "fixture",
+                "--gateway-abort-on-signal",
+            ];
+            args.extend(extra);
+            assert!(run(&args).is_err());
+        }
+        assert!(run(&[
+            "--gateway-upstream-http",
+            "http://127.0.0.1:1",
+            "--gateway-abort-on-signal"
+        ])
+        .is_err());
     }
 
     #[test]

@@ -34,7 +34,45 @@ jobs:
       - name: Install pinned third-party MCP fixture
         working-directory: tests/fixtures/mcp-everything
         run: npm ci --ignore-scripts
+      - name: Install separate SDK v2 compatibility fixture
+        working-directory: tests/fixtures/mcp-modern-client
+        run: npm ci --ignore-scripts
       - run: cargo build --workspace --all-targets
+      - name: Check MCP negotiation and reads with the pinned TypeScript SDK
+        timeout-minutes: 2
+        run: |
+          node tests/fixtures/mcp-everything/check-sqring-compat.mjs \
+            target/debug/iouring-mcp-redis "$(command -v python3)"
+          node tests/fixtures/mcp-modern-client/check-sqring.mjs target/debug/iouring-mcp-redis legacy
+      - name: Verify read-only composition against the built SQRing gateway
+        timeout-minutes: 3
+        env:
+          SQRING_FIXTURE_GATEWAY: ${{ github.workspace }}/target/debug/iouring-mcp-redis
+        run: |
+          python3 -B -m unittest discover -s demo/code_mode -p 'test_*.py' -v
+          python3 -B demo/code_mode/workflow.py --gateway target/debug/iouring-mcp-redis
+      - name: Select Python for the optional JavaScript fixture only
+        id: js-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          update-environment: false
+      - name: Test disposable JavaScript fixture against the same binary
+        timeout-minutes: 5
+        env:
+          FIXTURE_PYTHON: ${{ steps.js-python.outputs.python-path }}
+        run: |
+          "$FIXTURE_PYTHON" -m venv "$RUNNER_TEMP/sqring-js"
+          py="$RUNNER_TEMP/sqring-js/bin/python"
+          "$py" -m pip install --require-hashes -r demo/code_mode/requirements-fixture.txt
+          "$py" -B demo/code_mode/isolated_checks.py -v
+          "$py" -B demo/code_mode/isolated.py --gateway target/debug/iouring-mcp-redis
+          "$py" -B demo/code_mode/paged_replay.py --gateway target/debug/iouring-mcp-redis --split tuning
+      - name: Smoke-test cooperative gateway interruption receipts and slot recovery
+        timeout-minutes: 2
+        run: >-
+          "$RUNNER_TEMP/sqring-js/bin/python" -B demo/code_mode/fault_gate.py
+          --gateway target/debug/iouring-mcp-redis --trials 6 --seed 20261120 --require-gateway-audit
       - run: cargo test --workspace --all-targets
       - name: Goal 7 restricted SQE policy and seccomp fallback (ordinary buffers)
         if: runner.os == 'Linux'
@@ -149,6 +187,14 @@ jobs:
         run: echo "macOS kqueue parity runs in the dedicated goal6-kqueue job"
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --all -- --check
+      - name: Verify opt-in stateless MCP HTTP wire subset and legacy fallback
+        timeout-minutes: 5
+        run: |
+          cargo clippy --locked --features code-mode-modern-http --bin iouring-mcp-redis -- -D warnings
+          cargo build --locked --features code-mode-modern-http --bin iouring-mcp-redis
+          node tests/fixtures/mcp-everything/check-sqring-compat.mjs \
+            target/debug/iouring-mcp-redis "$(command -v python3)" --require-modern
+          node tests/fixtures/mcp-modern-client/check-sqring.mjs target/debug/iouring-mcp-redis modern
       - name: Disk after Rust checks
         if: always()
         run: df -h / "$GITHUB_WORKSPACE"

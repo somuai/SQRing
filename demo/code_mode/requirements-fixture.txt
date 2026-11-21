@@ -1,0 +1,2 @@
+--no-binary quickjs
+quickjs==1.19.4 --hash=sha256:1205953abc24ff757f4a795304d5d61e4bf1e555c9ef6ec96a132d4b95535484

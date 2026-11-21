@@ -1,0 +1,9 @@
+{
+  "name": "sqring-modern-mcp-client-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0"
+  }
+}

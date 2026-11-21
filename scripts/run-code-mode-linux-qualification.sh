@@ -71,7 +71,13 @@ else
   profiles=$(sudo -n cat "$profile_list")
   grep -Fx 'bwrap (enforce)' <<< "$profiles" >> "$out/policy.txt"
   grep -Fx 'unpriv_bwrap (enforce)' <<< "$profiles" >> "$out/policy.txt"
-  "$py" -B demo/code_mode/sandbox_probe.py > "$out/sandbox.json"
+  if "$py" -B demo/code_mode/sandbox_probe.py > "$out/sandbox.json" 2> "$out/sandbox-retry.stderr"; then
+    :
+  else
+    status=$?
+    cat "$out/sandbox-retry.stderr" >&2
+    exit "$status"
+  fi
 fi
 cat "$out/sandbox.json"
 

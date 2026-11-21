@@ -69,4 +69,9 @@ if __name__ == "__main__":
         if exc.returncode == 1 and reason:
             print(f"Bubblewrap namespace setup denied: {reason}", file=sys.stderr)
             sys.exit(78)
-        raise
+        # The probe input is synthetic and the child receives no host environment.
+        detail = " ".join((exc.stderr or "")[:1024].split())
+        detail = "".join(ch if ch.isprintable() else "?" for ch in detail)
+        print(f"Bubblewrap probe exit {exc.returncode}: {detail or 'no child stderr'}",
+              file=sys.stderr)
+        sys.exit(1)

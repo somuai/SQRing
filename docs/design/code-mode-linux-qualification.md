@@ -55,3 +55,11 @@ script. The Python tests also read the five receipts listed in
 tracked helpers such as `scripts/t9-gateway-bench.py` and
 `demo/mock_rug_pull.py` in the baseline. Do not carry report edits, video
 outputs, raw private receipts or program stores into the CI candidate.
+
+Standard CI run `44868133978` rejected the kqueue job before any steps
+started: GitHub's check annotation reports unsupported runner configuration
+`macos-14-arm64-us-default`. Pin the replacement to `macos-15` Arm64, as
+recommended in [GitHub's macOS 14 retirement notice](https://github.blog/changelog/2026-10-01-github-actions-macos-14-runner-image-retirement/).
+Do not use the moving `macos-latest` alias, remove the kqueue lane, or change
+the persistence test, serial execution, or 30-minute timeout. Only an actual
+run on the replacement label verifies hosted scheduling and test execution.

@@ -20,7 +20,8 @@ def prefix():
     executable = Path(sys.executable).resolve().relative_to(runtime)
     command = [str(Path(launcher).resolve()), "--unshare-user", "--unshare-pid",
                "--unshare-ipc", "--unshare-net", "--unshare-uts", "--die-with-parent",
-               "--new-session", "--clearenv", "--cap-drop", "ALL", "--chdir", "/",
+               "--new-session", "--clearenv", "--setenv", "LD_LIBRARY_PATH", "/runtime/lib",
+               "--cap-drop", "ALL", "--chdir", "/",
                "--ro-bind", str(runtime), "/runtime"]
     for library in ("/lib", "/lib64"):
         if Path(library).exists():

@@ -5,6 +5,7 @@ mod mcp;
 mod native_memory;
 mod production;
 mod resp;
+mod systemone_router;
 
 use sqring_gateway::{CachePolicy, Gateway, HttpUpstream, RequestContext, StdioUpstream, Upstream};
 use sqring_memory::{HotTierConfig, MemoryCapacityLimits, MemoryStoreConfig};
